@@ -180,5 +180,21 @@
   "vulkanpostfx.hud.scene_depth": "场景深度：%s",
   "vulkanpostfx.hud.shadow_depth": "阴影深度：%s",
   "vulkanpostfx.hud.colored_lights": "彩色光源：%s",
-  "vulkanpostfx.hud.colored_light_volume": "彩色光场：%s"
+  "vulkanpostfx.hud.colored_light_volume": "彩色光场：%s",
+  "category.vulkanpostfx.parameters": "参数",
+  "screen.vulkanpostfx.shaderpacks.tabs.parameters.tooltip": "当前 VPFX 包声明的可调 shader 参数。",
+  "screen.vulkanpostfx.shaderpacks.parameters.none_title": "没有可调参数",
+  "screen.vulkanpostfx.shaderpacks.parameters.none_description": "这个包没有声明可调参数。",
+  "screen.vulkanpostfx.shaderpacks.parameters.no_active_pack": "当前没有启用的 VPFX 包。",
+  "screen.vulkanpostfx.shaderpacks.parameters.click_cycle": "点击循环/步进调整该参数。第一版使用安全步进控件。",
+  "screen.vulkanpostfx.shaderpacks.action.reset_parameters": "重置参数",
+  "screen.vulkanpostfx.shaderpacks.tooltip.reset_parameters": "将当前包的所有参数恢复为默认值。",
+  "screen.vulkanpostfx.shaderpacks.status.parameter_updated": "已更新参数：%s",
+  "screen.vulkanpostfx.shaderpacks.status.parameters_reset": "包参数已恢复默认值。",
+  "screen.vulkanpostfx.shaderpacks.parameters.drag_slider": "拖动滑块调整该数值。调整会立即生效，松开鼠标后保存。",
+  "screen.vulkanpostfx.shaderpacks.parameters.drag_rgb": "拖动 R/G/B 滑块调整颜色。调整会立即生效，松开鼠标后保存。",
+  "screen.vulkanpostfx.shaderpacks.parameters.click_toggle": "点击切换该参数。",
+  "screen.vulkanpostfx.shaderpacks.parameters.default_value": "默认值：%s",
+  "screen.vulkanpostfx.shaderpacks.parameters.range_float": "范围：%s – %s",
+  "screen.vulkanpostfx.shaderpacks.parameters.range_int": "范围：%s – %s"
 }

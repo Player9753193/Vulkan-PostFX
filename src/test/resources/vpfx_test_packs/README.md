@@ -7,6 +7,7 @@ This directory contains test packs for VPFX v1 pack validation.
 | Pack | Type | Expected Result |
 |------|------|-----------------|
 | `positive_minimal` | ✅ Positive | Loads successfully (code=OK) |
+| `positive_uniform_binding` | ✅ Positive | Validates `$param:` and `$builtin:` uniform bindings and builds a runtime graph |
 | `positive_depth_debug` | ✅ Positive | Samples `vulkanpostfx:scene_depth` and displays raw depth |
 | `positive_depth_fog` | ✅ Positive | Samples scene color + scene depth and applies distance fog |
 | `positive_colored_light_raymarch` | ✅ Positive | Samples scene color + scene depth + `colored_light_volume` and applies colored-light raymarch |
@@ -14,6 +15,7 @@ This directory contains test packs for VPFX v1 pack validation.
 | `negative_invalid_pack_id` | ❌ Negative | F003 — invalid pack_id pattern |
 | `negative_missing_entry` | ❌ Negative | F005 — entry_post_effect not found |
 | `negative_missing_pack_json` | ❌ Negative | NOT_VPFX — no pack.json (not a VPFX pack) |
+| `negative_missing_parameter_binding` | ❌ Negative | U004 — uniform binding references undeclared parameter |
 | `negative_missing_shader` | ❌ Negative | S001 — vertex shader file missing |
 | `negative_no_main_output` | ❌ Negative | G016 — no pass writes to minecraft:main |
 | `negative_non_existent_target` | ❌ Negative | G005 — input target not declared |

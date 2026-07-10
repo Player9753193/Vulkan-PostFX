@@ -12,6 +12,8 @@ import com.ionhex975.vulkanpostfx.client.pack.ActiveShaderPackManager;
 import com.ionhex975.vulkanpostfx.client.pack.ShaderPackContainer;
 import com.ionhex975.vulkanpostfx.client.runtime.ActivePostEffectBridge;
 import com.ionhex975.vulkanpostfx.client.runtime.ActivePostEffectSource;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSession;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSessionManager;
 import com.ionhex975.vulkanpostfx.client.shadow.ShadowFrameState;
 import com.ionhex975.vulkanpostfx.client.shadow.ShadowRenderTargetsLite;
 import com.ionhex975.vulkanpostfx.client.shadow.VpfxShadowDepthProvider;
@@ -69,6 +71,18 @@ public final class VpfxDebugHud {
 		graphics.text(client.font, tr("vulkanpostfx.hud.backend", PostFxRuntimeState.getBackendName()
 				+ " / " + runtimeBackendLabel()), BASE_X, y, COLOR_INFO);
 		y += LINE_HEIGHT;
+
+		String sessionLabel = activeSessionLabel();
+		if (!sessionLabel.isBlank()) {
+			graphics.text(client.font, "Session: " + sessionLabel, BASE_X, y, COLOR_LABEL);
+			y += LINE_HEIGHT;
+		}
+
+		String targetStatsLabel = sessionTargetStatsLabel();
+		if (!targetStatsLabel.isBlank()) {
+			graphics.text(client.font, "Targets: " + targetStatsLabel, BASE_X, y, COLOR_LABEL);
+			y += LINE_HEIGHT;
+		}
 
 		graphics.text(client.font, tr("vulkanpostfx.hud.effect", activeEffectLabel()), BASE_X, y, COLOR_INFO);
 		y += LINE_HEIGHT;
@@ -212,6 +226,44 @@ public final class VpfxDebugHud {
 		return clamp(label);
 	}
 
+	private static String activeSessionLabel() {
+		VpfxActiveEffectSession session = VpfxActiveEffectSessionManager.getActiveSession();
+		if (session == null || !session.active()) {
+			return "";
+		}
+
+		String fallbackSummary = "n/a";
+		if (session.backendSelection() != null && session.backendSelection().requirements() != null) {
+			var selection = session.backendSelection();
+			fallbackSummary = selection.fallbackAllowed()
+					? "ok"
+					: "unavailable(" + (selection.postChainCompatibility() == null
+							? "?"
+							: selection.postChainCompatibility().missingRequiredCapabilities().size()) + " missing)";
+			fallbackSummary += " req=" + selection.requirements().required().size();
+		}
+		String label = "act=" + session.activationGeneration()
+				+ " " + session.packId()
+				+ " attempts=" + session.nativeAttemptCount()
+				+ " fb=" + fallbackSummary
+				+ " backend=" + (session.activeBackend() == null ? "none" : session.activeBackend().id())
+				+ " graph=" + (session.runtimeGraph() == null ? "none"
+						: session.runtimeGraph().passCount() + "p/" + session.runtimeGraph().targetCount() + "t")
+				+ " fallback=" + session.nativeFallbackActive();
+		if (session.nativeFallbackActive()) {
+			label += " " + session.nativeFallbackStage();
+		}
+		return clamp(label);
+	}
+
+	private static String sessionTargetStatsLabel() {
+		VpfxActiveEffectSession session = VpfxActiveEffectSessionManager.getActiveSession();
+		if (session == null || !session.active() || session.targetResourceSession() == null) {
+			return "";
+		}
+		return clamp(session.targetResourceSession().stats().summary());
+	}
+
 	private static String activeEffectLabel() {
 		if (PostFxRuntimeState.isShadowDepthDebugViewEnabled()) {
 			return tr("vulkanpostfx.hud.effect.shadow_depth_debug");
@@ -286,7 +338,9 @@ public final class VpfxDebugHud {
 				+ " volume=" + state.volumeSizeString()
 				+ " lights=" + state.sourceLightCount()
 				+ " voxels=" + state.contributingLightCount()
-				+ " occlusion=" + state.occlusionSummary());
+				+ " occlusion=" + state.occlusionSummary()
+				+ " smooth=" + state.smoothingSummary()
+				+ " temporal=" + state.temporalSummary());
 	}
 
 	private static String activeSourceLabel() {

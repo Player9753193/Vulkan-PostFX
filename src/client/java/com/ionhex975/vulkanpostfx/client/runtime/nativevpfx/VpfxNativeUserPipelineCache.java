@@ -80,6 +80,15 @@ public final class VpfxNativeUserPipelineCache {
 		failureCache.clear();
 	}
 
+	/**
+	 * NR-3.3: failure decisions are activation-scoped and must be recomputed by every new
+	 * activation; successfully created pipelines are safe reusable compiled resources and
+	 * stay cached. Called at every activation start.
+	 */
+	public static void clearFailures() {
+		failureCache.clear();
+	}
+
 	public static int successCount() {
 		return successCache.size();
 	}

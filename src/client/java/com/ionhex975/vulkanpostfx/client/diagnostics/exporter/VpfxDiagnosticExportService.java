@@ -24,9 +24,9 @@ import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPassDefinition;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPassInput;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxTargetDefinition;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxValidationMessage;
+import com.ionhex975.vulkanpostfx.client.params.VpfxPackParameterStore;
+import com.ionhex975.vulkanpostfx.client.params.VpfxParameterUniformBuffer;
 import com.ionhex975.vulkanpostfx.client.runtime.ActivePostEffectBridge;
-import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.framegraph.VpfxNativeRuntimeTextureBindingResult;
-import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.framegraph.VpfxNativeRuntimeTextureResolver;
 import com.ionhex975.vulkanpostfx.client.runtime.ActivePostEffectSource;
 import com.ionhex975.vulkanpostfx.client.runtime.zip.ActiveZipRuntimeNamespace;
 import com.ionhex975.vulkanpostfx.client.runtime.texture.dynamic.VpfxRuntimeTextureBus;
@@ -74,9 +74,9 @@ public final class VpfxDiagnosticExportService {
             writer.addText("active-pack-validation.txt", activePackValidationText());
             writer.addText("invalid-packs.txt", invalidPacksText());
             writer.addText("runtime-texture-bus.txt", runtimeTextureBusText());
-            writer.addText("native-runtime-textures.txt", nativeRuntimeTexturesText());
             writer.addText("colored-lights.txt", coloredLightsText());
             writer.addText("colored-light-volume.txt", coloredLightVolumeText());
+            writer.addText("pack-parameters.txt", packParametersText());
             writer.addText("system-info.txt", systemInfoText(gameDir));
 
             writer.addFileIfExists(gameDir.resolve("logs/latest.log"), "logs/latest.log");
@@ -116,9 +116,9 @@ public final class VpfxDiagnosticExportService {
                 - active-pack-validation.txt: active pack validation messages.
                 - invalid-packs.txt: scan-time invalid pack diagnostics.
                 - runtime-texture-bus.txt: VPFX runtime texture bus handles.
-                - native-runtime-textures.txt: native texture binding readiness for active graph texture inputs.
                 - colored-lights.txt: CPU-side colored light collector snapshot.
                 - colored-light-volume.txt: CPU-built colored light volume atlas state.
+                - pack-parameters.txt: active pack parameter values and shader slots.
                 - system-info.txt: Java, OS, Fabric, Minecraft, and VPFX environment.
                 - logs/latest.log and logs/debug.log, if present.
                 - vulkanpostfx/latest-vpfx-error.txt, if present.
@@ -206,11 +206,11 @@ public final class VpfxDiagnosticExportService {
 
         appendRuntimeTextureBus(sb);
         sb.append('\n');
-        appendNativeRuntimeTextures(sb);
-        sb.append('\n');
         appendColoredLights(sb);
         sb.append('\n');
         appendColoredLightVolume(sb);
+        sb.append('\n');
+        appendPackParameters(sb);
         sb.append('\n');
 
         ActivePostEffectSource activeSource = ActivePostEffectBridge.getActiveSource();
@@ -228,14 +228,6 @@ public final class VpfxDiagnosticExportService {
         return sb.toString();
     }
 
-    private static String nativeRuntimeTexturesText() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("=== VPFX Native Runtime Texture Binding ===\n");
-        appendNativeRuntimeTextures(sb);
-        return sb.toString();
-    }
-
-
     private static String coloredLightsText() {
         StringBuilder sb = new StringBuilder();
         sb.append("=== VPFX Colored Lights ===\n");
@@ -248,6 +240,25 @@ public final class VpfxDiagnosticExportService {
         StringBuilder sb = new StringBuilder();
         sb.append("=== VPFX Colored Light Volume ===\n");
         appendColoredLightVolume(sb);
+        return sb.toString();
+    }
+
+
+    private static String packParametersText() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== VPFX Pack Parameters ===\n");
+        ShaderPackContainer activePack = ActiveShaderPackManager.getActivePack();
+        if (activePack == null || !activePack.isVpfxNativePack() || activePack.vpfxDefinition() == null) {
+            sb.append("activePack: none or non-VPFX\n");
+            return sb.toString();
+        }
+        VpfxPackManifest manifest = activePack.vpfxDefinition().getManifest();
+        sb.append("packId: ").append(safe(manifest.getPackId())).append('\n');
+        sb.append("parameterSlots: ").append(VpfxParameterUniformBuffer.PARAMETER_SLOT_COUNT).append('\n');
+        sb.append("parameterUboSize: ").append(VpfxParameterUniformBuffer.UBO_SIZE).append('\n');
+        for (String line : VpfxPackParameterStore.plainTextLines(manifest)) {
+            sb.append(line).append('\n');
+        }
         return sb.toString();
     }
 
@@ -289,6 +300,7 @@ public final class VpfxDiagnosticExportService {
         sb.append("capabilities: ").append(String.valueOf(manifest.getCapabilities())).append('\n');
         sb.append("manifest.targets: ").append(manifest.getTargets()).append('\n');
         sb.append("manifest.textures: ").append(manifest.getTextures().keySet()).append('\n');
+        sb.append("manifest.parameters: ").append(manifest.getParameters().keySet()).append('\n');
         sb.append('\n');
 
         appendGraphInfo(sb, definition.getGraph());
@@ -422,6 +434,8 @@ public final class VpfxDiagnosticExportService {
         sb.append("std140ByteSize: ").append(VpfxBuiltinUniformLayout.STD140_BYTE_SIZE).append('\n');
         sb.append("runtimeUboSize: ").append(VpfxBuiltinUniformBuffer.UBO_SIZE).append('\n');
         sb.append("heldLightStorage: ").append(VpfxBuiltinUniformLayout.HELD_LIGHT_STORAGE).append('\n');
+        sb.append("parameterSlots: ").append(VpfxParameterUniformBuffer.PARAMETER_SLOT_COUNT).append('\n');
+        sb.append("parameterUboSize: ").append(VpfxParameterUniformBuffer.UBO_SIZE).append('\n');
         sb.append('\n');
 
         VpfxHeldLightInfo light = VpfxHeldLightProvider.currentHeldLight();
@@ -438,8 +452,6 @@ public final class VpfxDiagnosticExportService {
         sb.append('\n');
 
         appendRuntimeTextureBus(sb);
-        sb.append('\n');
-        appendNativeRuntimeTextures(sb);
         sb.append('\n');
         appendColoredLights(sb);
         sb.append('\n');
@@ -461,6 +473,19 @@ public final class VpfxDiagnosticExportService {
     }
 
 
+
+    private static void appendPackParameters(StringBuilder sb) {
+        ShaderPackContainer activePack = ActiveShaderPackManager.getActivePack();
+        sb.append("--- Pack Parameters ---\n");
+        if (activePack == null || !activePack.isVpfxNativePack() || activePack.vpfxDefinition() == null) {
+            sb.append("parameters: none\n");
+            return;
+        }
+        for (String line : VpfxPackParameterStore.plainTextLines(activePack.vpfxDefinition().getManifest())) {
+            sb.append(line).append('\n');
+        }
+    }
+
     private static void appendRuntimeTextureBus(StringBuilder sb) {
         sb.append("--- Runtime Texture Bus ---\n");
         List<VpfxRuntimeTextureHandle> handles = VpfxRuntimeTextureBus.snapshot();
@@ -477,49 +502,6 @@ public final class VpfxDiagnosticExportService {
                     .append('\n');
         }
     }
-
-    private static void appendNativeRuntimeTextures(StringBuilder sb) {
-        sb.append("--- Native Runtime Texture Binding ---\n");
-        Minecraft minecraft = Minecraft.getInstance();
-        ShaderPackContainer activePack = ActiveShaderPackManager.getActivePack();
-        String runtimeNamespace = RuntimeZipPackState.getRuntimeNamespace();
-        sb.append("runtimeNamespace: ").append(safe(runtimeNamespace)).append('\n');
-
-        if (activePack == null || !activePack.isVpfxNativePack() || activePack.vpfxDefinition() == null || activePack.vpfxDefinition().getGraph() == null) {
-            sb.append("activeGraphTextureInputs: skipped\n");
-            return;
-        }
-
-        int textureInputCount = 0;
-        int passIndex = 0;
-        for (VpfxPassDefinition pass : activePack.vpfxDefinition().getGraph().getPasses()) {
-            String passId = pass.identityOrIndex(passIndex++);
-            for (VpfxPassInput input : pass.getInputs()) {
-                if (!input.isTextureInput()) {
-                    continue;
-                }
-                textureInputCount++;
-                VpfxNativeRuntimeTextureBindingResult result = VpfxNativeRuntimeTextureResolver.probe(
-                        minecraft,
-                        runtimeNamespace,
-                        input.getTexture()
-                );
-                sb.append("textureInput[").append(textureInputCount).append("]: ")
-                        .append("pass=").append(passId)
-                        .append(", sampler=").append(safe(input.getSamplerName()))
-                        .append(", texture=").append(safe(input.getTexture()))
-                        .append(", ").append(result.summary())
-                        .append('\n');
-            }
-        }
-
-        if (textureInputCount == 0) {
-            sb.append("activeGraphTextureInputs: 0\n");
-        } else {
-            sb.append("activeGraphTextureInputs: ").append(textureInputCount).append('\n');
-        }
-    }
-
 
     private static void appendColoredLights(StringBuilder sb) {
         VpfxColoredLightSnapshot snapshot = VpfxColoredLightCollector.currentSnapshot();
@@ -567,6 +549,15 @@ public final class VpfxDiagnosticExportService {
         sb.append("occlusionSamples: ").append(state.occlusionSampleCount()).append('\n');
         sb.append("averageOcclusionTransmission: ").append("%.3f".formatted(state.averageOcclusionTransmission())).append('\n');
         sb.append("occlusionSummary: ").append(state.occlusionSummary()).append('\n');
+        sb.append("smoothingEnabled: ").append(state.smoothingEnabled()).append('\n');
+        sb.append("smoothingPasses: ").append(state.smoothingPasses()).append('\n');
+        sb.append("smoothingSamples: ").append(state.smoothingSampleCount()).append('\n');
+        sb.append("smoothingSummary: ").append(state.smoothingSummary()).append('\n');
+        sb.append("temporalEnabled: ").append(state.temporalEnabled()).append('\n');
+        sb.append("temporalBlend: ").append("%.2f".formatted(state.temporalBlend())).append('\n');
+        sb.append("temporalHistoryValid: ").append(state.temporalHistoryValid()).append('\n');
+        sb.append("temporalReason: ").append(safe(state.temporalReason())).append('\n');
+        sb.append("temporalSummary: ").append(state.temporalSummary()).append('\n');
         sb.append("maxRgba: ").append(state.maxRgbString()).append('\n');
         sb.append("reason: ").append(safe(state.reason())).append('\n');
     }

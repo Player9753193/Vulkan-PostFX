@@ -15,7 +15,9 @@ import com.ionhex975.vulkanpostfx.client.shadow.ShadowFrameState;
 import com.ionhex975.vulkanpostfx.client.shadow.ShadowRendererLite;
 import com.ionhex975.vulkanpostfx.client.shadow.WorldShadowUniformBuffer;
 import com.ionhex975.vulkanpostfx.client.state.PostFxRuntimeState;
-import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxBackendSelectionResult;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSession;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSessionManager;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxFrameExecutionResult;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeExecutionResult;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeFullscreenExecutor;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeRuntimeSupport;
@@ -46,7 +48,6 @@ public final class PostFxHookBridge {
     private static int nativeDiagnosticFrameCounter;
     private static int nativeDiagnosticLastSummaryFrame = -1;
     private static boolean externalChainUnavailableLogged;
-    private static String lastExpectedNativePostChainFallbackReason = "";
     private static final int NATIVE_DIAGNOSTIC_SUMMARY_INTERVAL = 60;
 
     private PostFxHookBridge() {
@@ -169,201 +170,93 @@ public final class PostFxHookBridge {
         }
 
         // Native direct does not need the generated Minecraft PostChain to be loaded.
-        // Run it before any PostChain lookup. Otherwise hiding/deferred runtime resource
-        // packs would make every native-compatible pack look unavailable and force vanilla.
-        if (VpfxNativeRuntimeSupport.isExecuteEnabled()) {
-            VpfxNativeExecutionResult nativeResult = null;
-            RuntimeException nativeException = null;
+        // The active session owns the per-activation native attempt/fallback state.
+        VpfxActiveEffectSession session = VpfxActiveEffectSessionManager.getActiveSession();
+        VpfxFrameExecutionResult nativeFrameResult = session.executeNativeBeforePostChain(minecraft, externalId);
 
-            try {
-                nativeResult = VpfxNativeTransientTargetDryRun.attemptDiagnosticDraw(minecraft);
-            } catch (Throwable t) {
-                nativeException = new RuntimeException("native direct runtime threw before PostChain fallback", t);
-            }
+        if (nativeFrameResult.shouldSkipPostChain()) {
+            VpfxNativeExecutionResult nativeResult = nativeFrameResult.nativeResult();
+            int frame = ++nativeDiagnosticFrameCounter;
+            boolean firstSuccess = nativeDiagnosticLastSummaryFrame < 0;
+            boolean intervalElapsed =
+                    frame - nativeDiagnosticLastSummaryFrame >= NATIVE_DIAGNOSTIC_SUMMARY_INTERVAL;
 
-            if (nativeResult != null && nativeResult.nativeSucceeded()) {
-                PostFxRuntimeState.clearNativeRuntimeFallback("native diagnostic draw succeeded for current effect");
-                PostFxRuntimeState.markWorldStageExternalEffectApplied();
-                PostFxRuntimeState.markSkipPostChainThisFrame(true,
-                        "native diagnostic passthrough succeeded");
-                PostFxRuntimeState.incrementNativeDiagnosticDrawSuccess();
-                PostFxRuntimeState.incrementPostChainSkipped();
-
-                int frame = ++nativeDiagnosticFrameCounter;
-                boolean firstSuccess = nativeDiagnosticLastSummaryFrame < 0;
-                boolean intervalElapsed =
-                        frame - nativeDiagnosticLastSummaryFrame >= NATIVE_DIAGNOSTIC_SUMMARY_INTERVAL;
-
-                if (firstSuccess || intervalElapsed) {
-                    if (firstSuccess) {
-                        VulkanPostFX.LOGGER.info(
-                                "[{}] VPFX NR-1F-D: attempting native diagnostic draw before external PostChain",
-                                VulkanPostFX.MOD_ID
-                        );
-                    }
-
-                    nativeDiagnosticLastSummaryFrame = frame;
-
+            if (firstSuccess || intervalElapsed) {
+                if (firstSuccess) {
                     VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D summary (frame {}):"
-                                    + " native diagnostic draw succeeded=true"
-                                    + " | postchain skipped frames={}"
-                                    + " | user shader native execution={}"
-                                    + " | builtin passthrough only={}"
-                                    + " | actual pipeline={}"
-                                    + " | failureStage={}"
-                                    + " | failureMessage={}"
-                                    + " | builtinFallbackAttempted={}"
-                                    + " | builtinFallbackSucceeded={}"
-                                    + " | postChainFallbackExpected={}"
-                                    + " | {}",
-                            VulkanPostFX.MOD_ID,
-                            frame,
-                            PostFxRuntimeState.postChainSkippedFrameCount(),
-                            nativeResult.userShaderNativeExecution(),
-                            nativeResult.builtinPassthroughOnly(),
-                            nativeResult.actualPipeline(),
-                            nativeResult.failureStage(),
-                            nativeResult.failureMessage(),
-                            nativeResult.builtinFallbackAttempted(),
-                            nativeResult.builtinFallbackSucceeded(),
-                            nativeResult.postChainFallbackExpected(),
-                            PostFxRuntimeState.nativeDiagnosticSummary()
+                            "[{}] VPFX NR-1F-D: attempting native session draw before external PostChain",
+                            VulkanPostFX.MOD_ID
                     );
                 }
 
+                nativeDiagnosticLastSummaryFrame = frame;
+
+                VulkanPostFX.LOGGER.info(
+                        "[{}] VPFX native session summary (frame {}):"
+                                + " nativeSucceeded=true"
+                                + " | postchainSkippedFrames={}"
+                                + " | userShaderNativeExecution={}"
+                                + " | builtinPassthroughOnly={}"
+                                + " | actualPipeline={}"
+                                + " | failureStage={}"
+                                + " | failureMessage={}"
+                                + " | builtinFallbackAttempted={}"
+                                + " | builtinFallbackSucceeded={}"
+                                + " | postChainFallbackExpected={}"
+                                + " | session={}"
+                                + " | {}",
+                        VulkanPostFX.MOD_ID,
+                        frame,
+                        PostFxRuntimeState.postChainSkippedFrameCount(),
+                        nativeResult != null && nativeResult.userShaderNativeExecution(),
+                        nativeResult != null && nativeResult.builtinPassthroughOnly(),
+                        nativeResult == null ? "unknown" : nativeResult.actualPipeline(),
+                        nativeResult == null ? "NONE" : nativeResult.failureStage(),
+                        nativeResult == null ? "none" : nativeResult.failureMessage(),
+                        nativeResult != null && nativeResult.builtinFallbackAttempted(),
+                        nativeResult != null && nativeResult.builtinFallbackSucceeded(),
+                        nativeResult != null && nativeResult.postChainFallbackExpected(),
+                        session.describe(),
+                        PostFxRuntimeState.nativeDiagnosticSummary()
+                );
+            }
+
+            if (nativeResult != null) {
                 VpfxNativeFullscreenExecutor.logDiagnosticSummaryOnce(nativeResult);
-                return;
             }
+            return;
+        }
 
-            if (!PostFxRuntimeState.isSkipPostChainThisFrame()) {
-                String fallbackReason;
-                if (nativeException != null) {
-                    fallbackReason = nativeException.getMessage();
-                } else if (nativeResult != null) {
-                    fallbackReason = "native diagnostic draw failed: stage="
-                            + nativeResult.failureStage()
-                            + ", message="
-                            + nativeResult.failureMessage()
-                            + ", fallbackReason="
-                            + nativeResult.fallbackReason();
-                } else {
-                    fallbackReason = "native diagnostic draw failed before producing a result";
-                }
+        if (nativeFrameResult.nativeFailed()) {
+            VpfxNativeExecutionResult nativeResult = nativeFrameResult.nativeResult();
 
-                if (nativeResult != null && nativeResult.postChainFallbackExpected()) {
-                    PostFxRuntimeState.clearNativeRuntimeFallback(
-                            "native reported an expected per-frame PostChain fallback; backend remains eligible for retry"
-                    );
-                    PostFxRuntimeState.markSkipPostChainThisFrame(false,
-                            "native expected PostChain fallback this frame; continuing through minecraft_postchain");
-                    PostFxRuntimeState.incrementNativeDiagnosticDrawFailure();
+            VulkanPostFX.LOGGER.warn(
+                    "[{}] VPFX native session failed and was disabled for this active session. "
+                            + "The pack remains active through minecraft_postchain fallback. externalPostEffectId={}, stage={}, reason={}, session={}",
+                    VulkanPostFX.MOD_ID,
+                    externalId,
+                    nativeFrameResult.fallbackStage(),
+                    nativeFrameResult.fallbackReason(),
+                    session.describe(),
+                    nativeFrameResult.exception()
+            );
 
-                    if (!fallbackReason.equals(lastExpectedNativePostChainFallbackReason)) {
-                        lastExpectedNativePostChainFallbackReason = fallbackReason;
-                        VulkanPostFX.LOGGER.info(
-                                "[{}] VPFX native direct runtime requested a non-sticky PostChain fallback for this frame. "
-                                        + "The active pack remains eligible for native retry. externalPostEffectId={}, stage={}, reason={}",
-                                VulkanPostFX.MOD_ID,
-                                externalId,
-                                nativeResult.failureStage(),
-                                fallbackReason
-                        );
-                    }
-                } else {
-                    PostFxRuntimeState.fallbackActiveRuntimeBackendToPostChain(
-                            externalId,
-                            VpfxBackendSelectionResult.STAGE_FRAME_EXECUTION,
-                            fallbackReason
-                    );
-                    PostFxRuntimeState.markSkipPostChainThisFrame(false,
-                            "native diagnostic did not succeed; continuing through minecraft_postchain");
-                    PostFxRuntimeState.incrementNativeDiagnosticDrawFailure();
-
-                    VulkanPostFX.LOGGER.warn(
-                            "[{}] VPFX native direct runtime failed and was disabled for this active pack. "
-                                    + "The pack remains active through minecraft_postchain fallback. externalPostEffectId={}, stage={}, reason={}",
-                            VulkanPostFX.MOD_ID,
-                            externalId,
-                            VpfxBackendSelectionResult.STAGE_FRAME_EXECUTION,
-                            fallbackReason
-                    );
-                }
-
-                if (nativeResult != null) {
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: native diagnostic draw succeeded = false",
-                            VulkanPostFX.MOD_ID
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: fallback used                       = true",
-                            VulkanPostFX.MOD_ID
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: native backend replacement           = false",
-                            VulkanPostFX.MOD_ID
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: user shader native execution         = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.userShaderNativeExecution()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: builtin passthrough only             = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.builtinPassthroughOnly()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: actual pipeline                      = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.actualPipeline()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: failure stage                         = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.failureStage()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: failure message                       = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.failureMessage()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: pipeline fallback reason              = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.pipelineFallbackReason()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: builtin fallback attempted            = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.builtinFallbackAttempted()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: builtin fallback succeeded            = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.builtinFallbackSucceeded()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: postChain fallback expected           = {}",
-                            VulkanPostFX.MOD_ID,
-                            nativeResult.postChainFallbackExpected()
-                    );
-                    VulkanPostFX.LOGGER.info(
-                            "[{}] VPFX NR-1F-D: {}",
-                            VulkanPostFX.MOD_ID,
-                            PostFxRuntimeState.nativeDiagnosticSummary()
-                    );
-
-                    VpfxNativeFullscreenExecutor.logDiagnosticSummaryOnce(nativeResult);
-                } else {
-                    VulkanPostFX.LOGGER.warn(
-                            "[{}] VPFX native direct runtime threw; continuing through Minecraft PostChain fallback. externalPostEffectId={}, reason={}",
-                            VulkanPostFX.MOD_ID,
-                            externalId,
-                            fallbackReason,
-                            nativeException
-                    );
-                }
+            if (nativeResult != null) {
+                VulkanPostFX.LOGGER.info(
+                        "[{}] VPFX native session failure details: userShaderNativeExecution={}, builtinPassthroughOnly={}, actualPipeline={}, failureStage={}, failureMessage={}, pipelineFallbackReason={}, builtinFallbackAttempted={}, builtinFallbackSucceeded={}, postChainFallbackExpected={}, {}",
+                        VulkanPostFX.MOD_ID,
+                        nativeResult.userShaderNativeExecution(),
+                        nativeResult.builtinPassthroughOnly(),
+                        nativeResult.actualPipeline(),
+                        nativeResult.failureStage(),
+                        nativeResult.failureMessage(),
+                        nativeResult.pipelineFallbackReason(),
+                        nativeResult.builtinFallbackAttempted(),
+                        nativeResult.builtinFallbackSucceeded(),
+                        nativeResult.postChainFallbackExpected(),
+                        PostFxRuntimeState.nativeDiagnosticSummary()
+                );
+                VpfxNativeFullscreenExecutor.logDiagnosticSummaryOnce(nativeResult);
             }
         }
 

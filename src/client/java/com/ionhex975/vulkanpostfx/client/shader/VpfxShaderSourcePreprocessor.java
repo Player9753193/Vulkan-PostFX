@@ -1,8 +1,10 @@
 package com.ionhex975.vulkanpostfx.client.shader;
 
+import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPackManifest;
 import com.ionhex975.vulkanpostfx.client.shader.include.VpfxShaderIncludeException;
 import com.ionhex975.vulkanpostfx.client.shader.include.VpfxShaderIncludeProcessor;
 import com.ionhex975.vulkanpostfx.client.shader.uniform.VpfxBuiltinUniformSourceInjector;
+import com.ionhex975.vulkanpostfx.client.shader.param.VpfxPackParameterSourceInjector;
 
 import java.util.zip.ZipFile;
 
@@ -18,9 +20,15 @@ import java.util.zip.ZipFile;
  */
 public final class VpfxShaderSourcePreprocessor {
     private final VpfxShaderIncludeProcessor includeProcessor;
+    private final VpfxPackManifest manifest;
 
     public VpfxShaderSourcePreprocessor(ZipFile zipFile) {
+        this(zipFile, null);
+    }
+
+    public VpfxShaderSourcePreprocessor(ZipFile zipFile, VpfxPackManifest manifest) {
         this.includeProcessor = new VpfxShaderIncludeProcessor(zipFile);
+        this.manifest = manifest;
     }
 
     public String preprocess(String zipShaderPath) throws VpfxShaderIncludeException {
@@ -28,6 +36,7 @@ public final class VpfxShaderSourcePreprocessor {
         if (zipShaderPath.endsWith(".glsl")) {
             return flattened;
         }
-        return VpfxBuiltinUniformSourceInjector.inject(flattened);
+        String withBuiltins = VpfxBuiltinUniformSourceInjector.inject(flattened);
+        return VpfxPackParameterSourceInjector.inject(withBuiltins, manifest);
     }
 }

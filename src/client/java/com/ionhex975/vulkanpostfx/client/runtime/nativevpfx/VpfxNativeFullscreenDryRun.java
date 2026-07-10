@@ -17,7 +17,10 @@ public final class VpfxNativeFullscreenDryRun {
 	}
 
 	public static void run(Minecraft minecraft, VpfxPackManifest manifest, VpfxGraphDefinition graph) {
-		if (!VpfxNativeRuntimeSupport.isExecuteEnabled()) {
+		// This runs during activation preparation, after the native backend was already
+		// selected for the new activation but before the session exists. Gate on the flag
+		// level only; the session-scoped execute gate is not applicable yet (NR-3.3).
+		if (!VpfxNativeRuntimeSupport.isNativeRuntimeRequested()) {
 			return;
 		}
 
@@ -95,7 +98,7 @@ public final class VpfxNativeFullscreenDryRun {
 
 		VpfxNativeResolvedGraph resolvedGraph = new VpfxNativeResolvedGraph(resolvedPasses);
 
-		boolean wouldExecute = VpfxNativeRuntimeSupport.isExecuteEnabled()
+		boolean wouldExecute = VpfxNativeRuntimeSupport.isNativeRuntimeRequested()
 				&& supportResult.isSupported()
 				&& mainTarget != null
 				&& width > 0

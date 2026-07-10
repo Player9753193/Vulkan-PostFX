@@ -1,0 +1,24 @@
+{
+  "targets": {
+    "vpfx:taa_history": { "history": true }
+  },
+  "passes": [
+    {
+      "id": "accumulate",
+      "vertex_shader": "cap_history_fb_warn:composite/final",
+      "fragment_shader": "cap_history_fb_warn:composite/final",
+      "inputs": [
+        { "sampler_name": "In", "target": "minecraft:scene_color" },
+        { "sampler_name": "Hist", "target": "history:vpfx:taa_history" }
+      ],
+      "output": "vpfx:taa_history"
+    },
+    {
+      "id": "final_composite",
+      "vertex_shader": "cap_history_fb_warn:composite/final",
+      "fragment_shader": "cap_history_fb_warn:composite/final",
+      "inputs": [ { "sampler_name": "In", "target": "vpfx:taa_history" } ],
+      "output": "minecraft:main"
+    }
+  ]
+}

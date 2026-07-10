@@ -5,64 +5,136 @@ import com.ionhex975.vulkanpostfx.client.depth.VpfxSceneDepthProvider;
 import com.ionhex975.vulkanpostfx.client.depth.VpfxSceneDepthState;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxTargetDefinition;
 import com.ionhex975.vulkanpostfx.client.postfx.SceneDepthCaptureTargets;
-import com.ionhex975.vulkanpostfx.client.runtime.zip.RuntimeZipPackState;
 import com.ionhex975.vulkanpostfx.client.shadow.ShadowRenderTargetsLite;
 import com.ionhex975.vulkanpostfx.client.shadow.VpfxShadowDepthProvider;
 import com.ionhex975.vulkanpostfx.client.shadow.VpfxShadowDepthState;
-import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.CommandEncoder;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTexture;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * Per-frame native VPFX target pool.
+ * Per-frame native VPFX target pool (NR-3.2: session-only).
  *
- * NR-2.2 policy:
- * - minecraft:main is the real main target and can be used as final output;
- * - minecraft:scene_color is a per-frame copy of main color before VPFX passes;
- * - vulkanpostfx:scene_depth is input-only and samples the captured depth texture view;
- * - graph-declared targets are transient by default;
- * - targets with persistent/history/ping_pong survive across frames through VpfxNativeHistoryTargetStore;
- * - history:<target_id> samples the previous-frame target when history or ping_pong is enabled.
+ * The pool is a per-frame VIEW over resources whose GPU ownership lives elsewhere:
+ * - VPFX session-owned (created/destroyed by VpfxNativeTargetResourceSession):
+ *   scene_color snapshot, transient graph targets, diagnostic transient, and
+ *   persistent/history/ping-pong buffers (via the session's persistent store);
+ * - external borrowed (owned by Minecraft or other VPFX modules): minecraft:main,
+ *   captured scene depth, shadow depth, external runtime textures.
+ * Frame wrappers never own GPU memory; close() only drops references. Whether a wrapper
+ * is closed never determines GPU ownership.
+ *
+ * A session-less framegraph pool is rejected: the native framegraph only runs inside an
+ * active session. The legacy diagnostic path (VpfxNativeTransientTargetDryRun) is fully
+ * separate and does not use this pool.
+ *
+ * Native clear/load policy lives in {@link VpfxNativeClearPolicy}; the executor asks
+ * {@link #beginWrite(String)} before each pass:
+ * - transient first write per frame: clear (declared clear_color or transparent-black
+ *   default; depth 1.0 when useDepth) — later writes load;
+ * - persistent/history and minecraft:main: always load;
+ * - persistent initialization happens at (re)creation inside the session store.
  */
 public final class VpfxNativeTargetPool implements AutoCloseable {
-    private static final GpuFormat DEFAULT_COLOR_FORMAT = GpuFormat.RGBA8_UNORM;
     private static boolean firstSceneDepthAliasLogged;
     private static boolean firstShadowDepthInputLogged;
+
+    private enum WriteKind {
+        MAIN,
+        TRANSIENT,
+        PERSISTENT
+    }
+
+    private record WritePolicy(WriteKind kind, float[] declaredClearColor, boolean useDepth) {
+    }
 
     private final RenderTarget mainTarget;
     private final int mainWidth;
     private final int mainHeight;
     private final String runtimeNamespace;
+    private final VpfxNativeTargetResourceSession sessionResources;
     private final Map<String, VpfxNativeFrameTarget> targets = new LinkedHashMap<>();
-    private final List<VpfxNativeHistoryTargetStore.Binding> persistentBindings = new ArrayList<>();
+    private final List<VpfxNativePersistentTargetStore.Binding<RenderTarget>> persistentBindings = new ArrayList<>();
+    private final Map<String, WritePolicy> writePolicies = new LinkedHashMap<>();
+    private final Set<String> writtenThisFrame = new LinkedHashSet<>();
+    private int borrowedPhysicalResourceCount;
     private boolean committed;
 
-    private VpfxNativeTargetPool(RenderTarget mainTarget, String runtimeNamespace) {
+    private VpfxNativeTargetPool(RenderTarget mainTarget, VpfxNativeTargetResourceSession sessionResources) {
         this.mainTarget = mainTarget;
         this.mainWidth = mainTarget.width;
         this.mainHeight = mainTarget.height;
-        this.runtimeNamespace = runtimeNamespace == null ? "" : runtimeNamespace;
-        targets.put("minecraft:main", new VpfxNativeFrameTarget("minecraft:main", mainTarget, false, true, null));
+        this.sessionResources = sessionResources;
+        // Runtime namespace source of truth is the owning VpfxActiveEffectSession (already
+        // cross-checked against RuntimeZipPackState by the executor before pool creation).
+        this.runtimeNamespace = sessionResources.runtimeNamespace();
+        targets.put("minecraft:main", new VpfxNativeFrameTarget("minecraft:main", mainTarget, true, null));
+        writePolicies.put("minecraft:main", new WritePolicy(WriteKind.MAIN, null, false));
+        borrowedPhysicalResourceCount++;
     }
 
     public static VpfxNativeTargetPool create(
             RenderTarget mainTarget,
-            Map<String, VpfxTargetDefinition> declaredTargets
+            Map<String, VpfxTargetDefinition> declaredTargets,
+            VpfxNativeTargetResourceSession sessionResources
     ) {
-        VpfxNativeTargetPool pool = new VpfxNativeTargetPool(mainTarget, RuntimeZipPackState.getRuntimeNamespace());
-        pool.createSceneColorSnapshot();
-        pool.registerSceneDepthInputIfReady();
-        pool.registerShadowDepthInputIfReady();
-        pool.createDeclaredTargets(declaredTargets);
-        return pool;
+        if (sessionResources == null) {
+            throw new IllegalStateException(
+                    "native framegraph requires session-scoped target resources; session-less execution is not supported");
+        }
+        if (sessionResources.disposed()) {
+            // NR-3.1: a disposed resource session must never silently fall back to
+            // per-frame allocation; the executor turns this into a native failure.
+            throw new IllegalStateException(
+                    "session target resources are disposed; refusing per-frame native target allocation");
+        }
+
+        VpfxNativeTargetPool pool = new VpfxNativeTargetPool(mainTarget, sessionResources);
+        try {
+            pool.createSceneColorSnapshot();
+            pool.registerSceneDepthInputIfReady();
+            pool.registerShadowDepthInputIfReady();
+            pool.createDeclaredTargets(declaredTargets);
+            return pool;
+        } catch (Throwable t) {
+            // Mid-construction rollback: frame wrappers are dropped here; session-owned
+            // GPU resources stay with the session (cleaned by its release/dispose), and
+            // borrowed resources are never ours to destroy.
+            pool.close();
+            throw t;
+        }
+    }
+
+    /** External physical resources referenced this frame (main, scene depth, shadow depth). */
+    public int borrowedPhysicalResourceCount() {
+        return borrowedPhysicalResourceCount;
+    }
+
+    /**
+     * Clear/load decision for the next render pass writing {@code targetId}; also marks
+     * the target as written for same-frame load semantics.
+     */
+    public VpfxNativeClearPolicy.RenderPassClear beginWrite(String targetId) {
+        WritePolicy policy = writePolicies.get(targetId);
+        if (policy == null) {
+            return VpfxNativeClearPolicy.RenderPassClear.LOAD;
+        }
+        boolean firstWrite = writtenThisFrame.add(targetId);
+        return switch (policy.kind()) {
+            case MAIN -> VpfxNativeClearPolicy.mainWrite();
+            case PERSISTENT -> VpfxNativeClearPolicy.persistentWrite();
+            case TRANSIENT -> firstWrite
+                    ? VpfxNativeClearPolicy.transientFirstWrite(policy.declaredClearColor(), policy.useDepth())
+                    : VpfxNativeClearPolicy.transientSubsequentWrite();
+        };
     }
 
     public VpfxNativeFrameTarget resolve(String targetId) {
@@ -133,20 +205,42 @@ public final class VpfxNativeTargetPool implements AutoCloseable {
             return;
         }
         committed = true;
-        for (VpfxNativeHistoryTargetStore.Binding binding : persistentBindings) {
-            binding.commit();
+        commitWrittenBindings(persistentBindings, writtenThisFrame);
+    }
+
+    /**
+     * Commit gating for persistent/history/ping-pong bindings: only a binding whose target
+     * was actually written this frame may advance (swap + historyValid=true). An untouched
+     * binding must keep its writeIndex/readIndex/historyValid exactly as they were.
+     *
+     * Extracted as its own method (rather than inlined in {@link #commitFrame()}) so the
+     * production decision can be exercised directly from tests without needing a
+     * GPU-backed {@link VpfxNativeTargetPool} instance; {@link #commitFrame()} is the only
+     * production caller.
+     */
+    public static <R> void commitWrittenBindings(
+            List<VpfxNativePersistentTargetStore.Binding<R>> persistentBindings,
+            Set<String> writtenThisFrame
+    ) {
+        for (VpfxNativePersistentTargetStore.Binding<R> binding : persistentBindings) {
+            if (writtenThisFrame.contains(binding.targetId())) {
+                binding.commit();
+            }
         }
     }
 
     private void createSceneColorSnapshot() {
-        TextureTarget snapshot = new TextureTarget(
-                "VPFX native scene_color snapshot",
-                mainWidth,
-                mainHeight,
-                false,
-                DEFAULT_COLOR_FORMAT
-        );
-        targets.put("minecraft:scene_color", new VpfxNativeFrameTarget("minecraft:scene_color", snapshot, true, false, null));
+        RenderTarget snapshot = sessionResources.acquireSceneColorSnapshot(mainWidth, mainHeight);
+        if (snapshot == null) {
+            // NR-3.1: no silent per-frame fallback in session-scoped mode; fail the frame
+            // so the session enters its PostChain fallback. Include the real cause.
+            throw new IllegalStateException(
+                    "session-scoped scene_color snapshot unavailable: "
+                            + sessionResources.lastCreateFailureDescription());
+        }
+
+        targets.put("minecraft:scene_color",
+                new VpfxNativeFrameTarget("minecraft:scene_color", snapshot, false, null));
         copyMainColorTo(snapshot);
     }
 
@@ -168,7 +262,6 @@ public final class VpfxNativeTargetPool implements AutoCloseable {
                         "vulkanpostfx:scene_depth",
                         depthTarget,
                         false,
-                        false,
                         depthTarget.getDepthTextureView()
                 )
         );
@@ -178,10 +271,10 @@ public final class VpfxNativeTargetPool implements AutoCloseable {
                         "minecraft:scene_depth",
                         depthTarget,
                         false,
-                        false,
                         depthTarget.getDepthTextureView()
                 )
         );
+        borrowedPhysicalResourceCount++;
 
         if (!firstSceneDepthAliasLogged) {
             firstSceneDepthAliasLogged = true;
@@ -212,7 +305,6 @@ public final class VpfxNativeTargetPool implements AutoCloseable {
                         "vulkanpostfx:shadow_depth",
                         shadowTarget,
                         false,
-                        false,
                         shadowTarget.getDepthTextureView()
                 )
         );
@@ -222,10 +314,10 @@ public final class VpfxNativeTargetPool implements AutoCloseable {
                         "minecraft:shadow_depth",
                         shadowTarget,
                         false,
-                        false,
                         shadowTarget.getDepthTextureView()
                 )
         );
+        borrowedPhysicalResourceCount++;
 
         if (!firstShadowDepthInputLogged) {
             firstShadowDepthInputLogged = true;
@@ -264,83 +356,64 @@ public final class VpfxNativeTargetPool implements AutoCloseable {
             int height = Math.max(1, (int) Math.round(mainHeight * scale));
 
             if (definition.isPersistent()) {
-                createPersistentTarget(definition, id, width, height, scale);
+                createPersistentTarget(definition, id, width, height);
             } else {
-                createTransientTarget(definition, id, width, height, scale);
+                createTransientTarget(definition, id, width, height);
             }
         }
     }
 
-    private void createTransientTarget(
-            VpfxTargetDefinition definition,
-            String id,
-            int width,
-            int height,
-            double scale
-    ) {
-        TextureTarget target = new TextureTarget(
-                "VPFX native target " + id,
-                width,
-                height,
-                definition.isUseDepth(),
-                DEFAULT_COLOR_FORMAT
-        );
-        targets.put(id, new VpfxNativeFrameTarget(id, target, true, true, null));
-
-        VulkanPostFX.LOGGER.info(
-                "[{}] VPFX NR-2.2: allocated transient native frame target: id={}, size={}x{}, scale={}, useDepth={}",
-                VulkanPostFX.MOD_ID,
-                id,
-                width,
-                height,
-                scale,
+    private void createTransientTarget(VpfxTargetDefinition definition, String id, int width, int height) {
+        RenderTarget sessionTarget = sessionResources.acquireOwnedTarget(id, width, height, definition.isUseDepth());
+        if (sessionTarget == null) {
+            // NR-3.1: no silent per-frame fallback; surface the actual creation failure.
+            throw new IllegalStateException(
+                    "session-scoped transient target unavailable: " + id + " ("
+                            + sessionResources.lastCreateFailureDescription() + ")");
+        }
+        // Session-owned reusable target: the pool must not destroy it on close().
+        targets.put(id, new VpfxNativeFrameTarget(id, sessionTarget, true, null));
+        writePolicies.put(id, new WritePolicy(
+                WriteKind.TRANSIENT,
+                definition.getClearColor().orElse(null),
                 definition.isUseDepth()
-        );
+        ));
     }
 
-    private void createPersistentTarget(
-            VpfxTargetDefinition definition,
-            String id,
-            int width,
-            int height,
-            double scale
-    ) {
-        VpfxNativeHistoryTargetStore.Binding binding = VpfxNativeHistoryTargetStore.acquire(
-                runtimeNamespace,
-                id,
-                width,
-                height,
-                definition.isUseDepth(),
-                DEFAULT_COLOR_FORMAT,
-                definition.isHistory(),
-                definition.isPingPong()
-        );
+    private void createPersistentTarget(VpfxTargetDefinition definition, String id, int width, int height) {
+        VpfxNativePersistentTargetStore.Binding<RenderTarget> binding;
+        try {
+            binding = sessionResources.acquirePersistent(
+                    id,
+                    width,
+                    height,
+                    definition.isUseDepth(),
+                    definition.isHistory(),
+                    definition.isPingPong(),
+                    definition.getClearColor().orElse(null)
+            );
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "session-scoped persistent target unavailable: " + id + " (" + e.getMessage() + ")", e);
+        }
         persistentBindings.add(binding);
 
-        targets.put(id, new VpfxNativeFrameTarget(id, binding.writeTarget(), false, true, null));
+        // Persistent buffers are session-OWNED physical resources (counted by the session
+        // store, double-buffered pairs as two); they are not borrowed externals.
+        targets.put(id, new VpfxNativeFrameTarget(id, binding.writeTarget(), true, null));
+        writePolicies.put(id, new WritePolicy(WriteKind.PERSISTENT, null, definition.isUseDepth()));
 
         if (binding.hasHistoryInput()) {
-            String historyAlias = VpfxNativeHistoryTargetStore.historyAlias(id);
+            String historyAlias = VpfxNativePersistentTargetStore.historyAlias(id);
             targets.put(historyAlias, new VpfxNativeFrameTarget(
                     historyAlias,
                     binding.readTarget(),
                     false,
-                    false,
                     binding.readTarget().getColorTextureView()
             ));
         }
-
-        VulkanPostFX.LOGGER.info(
-                "[{}] VPFX NR-2.2: attached persistent native frame target: id={}, size={}x{}, scale={}, useDepth={}, history={}, pingPong={}",
-                VulkanPostFX.MOD_ID,
-                id,
-                width,
-                height,
-                scale,
-                definition.isUseDepth(),
-                definition.isHistory(),
-                definition.isPingPong()
-        );
+        // Allocation/recreation logging happens inside the session store; a per-frame
+        // attach log here would spam every frame.
     }
 
     private void copyMainColorTo(RenderTarget destination) {
@@ -364,10 +437,11 @@ public final class VpfxNativeTargetPool implements AutoCloseable {
 
     @Override
     public void close() {
-        for (VpfxNativeFrameTarget target : targets.values()) {
-            target.destroyIfOwned();
-        }
+        // Frame wrappers never own GPU memory (see class javadoc); close() only drops the
+        // pool's own Java-side references (Map/List/Set), it never destroys GPU resources.
         targets.clear();
         persistentBindings.clear();
+        writePolicies.clear();
+        writtenThisFrame.clear();
     }
 }

@@ -10,10 +10,13 @@ import com.ionhex975.vulkanpostfx.client.runtime.zip.RuntimeZipPackState;
 import com.ionhex975.vulkanpostfx.client.shader.VpfxShaderSourcePreprocessor;
 import com.ionhex975.vulkanpostfx.client.shader.include.VpfxShaderIncludeException;
 import com.ionhex975.vulkanpostfx.client.state.PostFxRuntimeState;
+import com.ionhex975.vulkanpostfx.client.shader.uniform.VpfxBuiltinUniformBuffer;
+import com.ionhex975.vulkanpostfx.client.params.VpfxParameterUniformBuffer;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.pipeline.BindGroupLayout;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.shaders.UniformType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.resources.Identifier;
@@ -31,6 +34,16 @@ public final class VpfxNativeUserShaderDryRun {
 
 	private static final BindGroupLayout USER_SAMPLER_BIND_GROUP =
 			BindGroupLayout.builder().withSampler("InSampler").build();
+
+	/**
+	 * Keep all VPFX custom UBOs in one native bind group. See
+	 * VpfxNativeFrameGraphPipelineCache for the same layout rationale.
+	 */
+	private static final BindGroupLayout VPFX_UNIFORMS_BIND_GROUP =
+			BindGroupLayout.builder()
+					.withUniform(VpfxBuiltinUniformBuffer.BLOCK_NAME, UniformType.UNIFORM_BUFFER)
+					.withUniform(VpfxParameterUniformBuffer.BLOCK_NAME, UniformType.UNIFORM_BUFFER)
+					.build();
 
 	private static String pendingShaderLocator;
 	private static String pendingVertexHash;
@@ -128,7 +141,7 @@ public final class VpfxNativeUserShaderDryRun {
 						vertexPath
 				);
 			} else {
-				VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile);
+				VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile, manifest);
 				try {
 					vertexSource = preprocessor.preprocess(vertexPath);
 					vertexLoaded = true;
@@ -151,7 +164,7 @@ public final class VpfxNativeUserShaderDryRun {
 						fragmentPath
 				);
 			} else {
-				VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile);
+				VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile, manifest);
 				try {
 					fragmentSource = preprocessor.preprocess(fragmentPath);
 					fragmentLoaded = true;
@@ -408,6 +421,7 @@ public final class VpfxNativeUserShaderDryRun {
 			RenderPipeline pipeline = RenderPipeline.builder()
 					.withBindGroupLayout(BindGroupLayouts.GLOBALS)
 					.withBindGroupLayout(USER_SAMPLER_BIND_GROUP)
+					.withBindGroupLayout(VPFX_UNIFORMS_BIND_GROUP)
 					.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 					.withCull(false)
 					.withVertexShader(vertexShaderId)
@@ -700,6 +714,7 @@ public final class VpfxNativeUserShaderDryRun {
 			RenderPipeline pipeline = RenderPipeline.builder()
 					.withBindGroupLayout(BindGroupLayouts.GLOBALS)
 					.withBindGroupLayout(USER_SAMPLER_BIND_GROUP)
+					.withBindGroupLayout(VPFX_UNIFORMS_BIND_GROUP)
 					.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 					.withCull(false)
 					.withVertexShader(vertexShaderId)
@@ -856,7 +871,7 @@ public final class VpfxNativeUserShaderDryRun {
 			String vertexZipPath = toShaderZipPath(vertexRef, true);
 			String fragmentZipPath = toShaderZipPath(fragmentRef, false);
 
-			VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile);
+			VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile, vpfxDef.getManifest());
 			String vertexSource = preprocessor.preprocess(vertexZipPath);
 			String fragmentSource = preprocessor.preprocess(fragmentZipPath);
 			vertexHash = sha256Hex(vertexSource);
@@ -911,6 +926,7 @@ public final class VpfxNativeUserShaderDryRun {
 			RenderPipeline pipeline = RenderPipeline.builder()
 					.withBindGroupLayout(BindGroupLayouts.GLOBALS)
 					.withBindGroupLayout(USER_SAMPLER_BIND_GROUP)
+					.withBindGroupLayout(VPFX_UNIFORMS_BIND_GROUP)
 					.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 					.withCull(false)
 					.withVertexShader(vertexShaderId)

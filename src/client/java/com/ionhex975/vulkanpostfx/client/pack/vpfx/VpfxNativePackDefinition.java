@@ -7,6 +7,7 @@ public final class VpfxNativePackDefinition {
     private final Path zipPath;
     private final VpfxPackManifest manifest;
     private final VpfxGraphDefinition graph;
+    private final VpfxRuntimeGraph runtimeGraph;
     private final List<VpfxValidationMessage> validationMessages;
 
     public VpfxNativePackDefinition(
@@ -15,9 +16,20 @@ public final class VpfxNativePackDefinition {
             VpfxGraphDefinition graph,
             List<VpfxValidationMessage> validationMessages
     ) {
+        this(zipPath, manifest, graph, null, validationMessages);
+    }
+
+    public VpfxNativePackDefinition(
+            Path zipPath,
+            VpfxPackManifest manifest,
+            VpfxGraphDefinition graph,
+            VpfxRuntimeGraph runtimeGraph,
+            List<VpfxValidationMessage> validationMessages
+    ) {
         this.zipPath = zipPath;
         this.manifest = manifest;
         this.graph = graph;
+        this.runtimeGraph = runtimeGraph;
         this.validationMessages = List.copyOf(validationMessages);
     }
 
@@ -31,6 +43,14 @@ public final class VpfxNativePackDefinition {
 
     public VpfxGraphDefinition getGraph() {
         return graph;
+    }
+
+    public VpfxRuntimeGraph getRuntimeGraph() {
+        return runtimeGraph;
+    }
+
+    public boolean hasRuntimeGraph() {
+        return runtimeGraph != null;
     }
 
     public List<VpfxValidationMessage> getValidationMessages() {

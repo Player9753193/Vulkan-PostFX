@@ -9,3 +9,6 @@ bin/
 .DS_Store
 *.log
 *.iml
+.claude/
+.vscode/
+logs/

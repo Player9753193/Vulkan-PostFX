@@ -112,3 +112,43 @@ tasks.register('validateMaterialization', JavaExec) {
 	mainClass = 'com.ionhex975.vulkanpostfx.test.VpfxRuntimeMaterializationSmokeTest'
 	workingDir = project.rootDir
 }
+
+tasks.register('validateTargetLifecycle', JavaExec) {
+	description = 'Run VPFX native target lifecycle smoke test (NR-3.1)'
+	group = 'vpfx'
+	classpath = sourceSets.client.runtimeClasspath
+	mainClass = 'com.ionhex975.vulkanpostfx.test.VpfxTargetLifecycleSmokeTest'
+	workingDir = project.rootDir
+}
+
+tasks.register('validateActivationRetry', JavaExec) {
+	description = 'Run VPFX activation/backend retry regression test (NR-3.3)'
+	group = 'vpfx'
+	classpath = sourceSets.client.runtimeClasspath
+	mainClass = 'com.ionhex975.vulkanpostfx.test.VpfxActivationRetrySmokeTest'
+	workingDir = project.rootDir
+}
+
+tasks.register('validateThreadOwnership', JavaExec) {
+	description = 'Run VPFX native target thread ownership regression test (NR-3.4)'
+	group = 'vpfx'
+	classpath = sourceSets.client.runtimeClasspath
+	mainClass = 'com.ionhex975.vulkanpostfx.test.VpfxThreadOwnershipSmokeTest'
+	workingDir = project.rootDir
+}
+
+tasks.register('validatePackCapabilities', JavaExec) {
+	description = 'Run VPFX pack capability model regression test (1.16.0)'
+	group = 'vpfx'
+	classpath = sourceSets.client.runtimeClasspath
+	mainClass = 'com.ionhex975.vulkanpostfx.test.VpfxPackCapabilitySmokeTest'
+	workingDir = project.rootDir
+}
+
+tasks.register('validatePipelineCacheInvalidation', JavaExec) {
+	description = 'Run VPFX pipeline cache invalidation regression test (NR-3.4)'
+	group = 'vpfx'
+	classpath = sourceSets.client.runtimeClasspath
+	mainClass = 'com.ionhex975.vulkanpostfx.test.VpfxPipelineCacheInvalidationSmokeTest'
+	workingDir = project.rootDir
+}

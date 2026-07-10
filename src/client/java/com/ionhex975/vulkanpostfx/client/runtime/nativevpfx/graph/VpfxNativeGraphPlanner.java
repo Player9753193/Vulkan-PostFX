@@ -2,10 +2,11 @@ package com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.graph;
 
 import com.ionhex975.vulkanpostfx.client.pack.ActiveShaderPackManager;
 import com.ionhex975.vulkanpostfx.client.pack.ShaderPackContainer;
-import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxGraphDefinition;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxNativePackDefinition;
-import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPassDefinition;
+import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPackManifest;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPassInput;
+import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxRuntimeGraph;
+import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxRuntimePassNode;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxTargetDefinition;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeFailureStage;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativePipelineKey;
@@ -31,15 +32,28 @@ public final class VpfxNativeGraphPlanner {
         }
 
         VpfxNativePackDefinition vpfxDef = activePack.vpfxDefinition();
-        if (vpfxDef == null || vpfxDef.getGraph() == null) {
-            return unsupported("VPFX native pack definition or graph unavailable");
+        if (vpfxDef == null || vpfxDef.getRuntimeGraph() == null) {
+            return unsupported("VPFX native pack definition or runtime graph unavailable");
         }
 
-        VpfxGraphDefinition graph = vpfxDef.getGraph();
-        Map<String, VpfxTargetDefinition> declaredTargets = graph.getTargets();
-        List<VpfxPassDefinition> passes = graph.getPasses();
+        return plan(vpfxDef.getManifest(), vpfxDef.getRuntimeGraph());
+    }
+
+    /**
+     * Native planning from the backend-neutral VPFX RuntimeGraph.
+     *
+     * This method is the source-of-truth hand-off for the native backend. The older
+     * VpfxGraphDefinition remains a parse artifact; native execution should not re-interpret it.
+     */
+    public static VpfxNativeGraphPlanResult plan(VpfxPackManifest manifest, VpfxRuntimeGraph runtimeSourceGraph) {
+        if (runtimeSourceGraph == null) {
+            return unsupported("VPFX runtime graph is null");
+        }
+
+        Map<String, VpfxTargetDefinition> declaredTargets = runtimeSourceGraph.targets();
+        List<VpfxRuntimePassNode> passes = runtimeSourceGraph.passes();
         if (passes.isEmpty()) {
-            return unsupported("VPFX native pack graph has no passes");
+            return unsupported("VPFX runtime graph has no passes");
         }
 
         Set<String> readableTargets = new LinkedHashSet<>();
@@ -57,7 +71,7 @@ public final class VpfxNativeGraphPlanner {
         }
 
         VpfxNativeRuntimeGraph.Builder runtimeGraphBuilder = VpfxNativeRuntimeGraph.builder()
-                .packId(vpfxDef.getManifest().getPackId())
+                .packId(runtimeSourceGraph.packId())
                 .addTarget(new VpfxNativeTargetNode("minecraft:scene_color", "COLOR"))
                 .addTarget(new VpfxNativeTargetNode("minecraft:main", "COLOR"))
                 .addTarget(new VpfxNativeTargetNode("minecraft:scene_depth", "DEPTH_INPUT"))
@@ -81,27 +95,27 @@ public final class VpfxNativeGraphPlanner {
 
         boolean writesMain = false;
 
-        for (int i = 0; i < passes.size(); i++) {
-            VpfxPassDefinition passDef = passes.get(i);
-            String passId = passDef.identityOrIndex(i);
+        for (VpfxRuntimePassNode passDef : passes) {
+            String passId = passDef.passId();
 
-            if (passDef.getVertexShader() == null || passDef.getVertexShader().isBlank()
-                    || passDef.getFragmentShader() == null || passDef.getFragmentShader().isBlank()) {
+            if (passDef.vertexShader() == null || passDef.vertexShader().isBlank()
+                    || passDef.fragmentShader() == null || passDef.fragmentShader().isBlank()) {
                 return unsupported("pass has blank shader reference", passId);
             }
 
-            if (passDef.getInputs().isEmpty()) {
+            List<VpfxPassInput> passInputs = resolveInputs(passDef);
+            if (passInputs.isEmpty()) {
                 return unsupported("pass has no inputs", passId);
             }
 
             VpfxNativePassNode.Builder passNodeBuilder = VpfxNativePassNode.builder()
                     .passId(passId)
                     .passType(VpfxPassType.FULLSCREEN)
-                    .vertexShaderRef(passDef.getVertexShader())
-                    .fragmentShaderRef(passDef.getFragmentShader());
+                    .vertexShaderRef(passDef.vertexShader())
+                    .fragmentShaderRef(passDef.fragmentShader());
 
             List<String> samplerNames = new ArrayList<>();
-            for (VpfxPassInput input : passDef.getInputs()) {
+            for (VpfxPassInput input : passInputs) {
                 String samplerName = normalizeSamplerName(input.getSamplerName(), samplerNames.size());
                 VpfxNativeInputBinding binding;
 
@@ -114,7 +128,7 @@ public final class VpfxNativeGraphPlanner {
                     if (textureName == null || textureName.isBlank()) {
                         return unsupported("texture input has blank logical name", passId);
                     }
-                    if (!vpfxDef.getManifest().getTextures().containsKey(textureName)
+                    if ((manifest == null || !manifest.getTextures().containsKey(textureName))
                             && !VpfxRuntimeTextureBus.isRuntimeBusTexture(textureName)) {
                         return unsupported("texture input is not declared in pack manifest: " + textureName, passId);
                     }
@@ -168,7 +182,7 @@ public final class VpfxNativeGraphPlanner {
                 samplerNames.add(binding.glslSamplerName());
             }
 
-            String outputTarget = passDef.getOutput();
+            String outputTarget = passDef.outputTarget();
             if (outputTarget == null || outputTarget.isBlank()) {
                 outputTarget = "minecraft:main";
             }
@@ -200,7 +214,7 @@ public final class VpfxNativeGraphPlanner {
         VpfxNativePassNode firstPass = graphPlan.plannedPasses().get(0);
 
         VpfxNativePipelineKey requiredPipelineKey = new VpfxNativePipelineKey(
-                vpfxDef.getManifest().getPackId(),
+                runtimeSourceGraph.packId(),
                 firstPass.passId(),
                 firstPass.passType(),
                 firstPass.vertexShaderRef(),
@@ -208,7 +222,7 @@ public final class VpfxNativeGraphPlanner {
                 "RGBA8_UNORM",
                 "",
                 "",
-                firstPass.samplerConvention()
+                firstPass.samplerConvention() + ";runtimeGraph=" + runtimeSourceGraph.entryPostEffect()
         );
 
         return VpfxNativeGraphPlanResult.builder()
@@ -244,6 +258,22 @@ public final class VpfxNativeGraphPlanner {
 
     public static String historyAlias(String targetId) {
         return "history:" + targetId;
+    }
+
+    private static List<VpfxPassInput> resolveInputs(VpfxRuntimePassNode pass) {
+        if (!pass.inputs().isEmpty()) {
+            return pass.inputs();
+        }
+
+        List<VpfxPassInput> fallback = new ArrayList<>();
+        int index = 0;
+        for (String target : pass.inputTargets()) {
+            fallback.add(new VpfxPassInput(normalizeSamplerName(null, index++), target, null, false));
+        }
+        for (String texture : pass.inputTextures()) {
+            fallback.add(new VpfxPassInput(normalizeSamplerName(null, index++), null, texture, false));
+        }
+        return fallback;
     }
 
     private static String validateDepthInputTarget(

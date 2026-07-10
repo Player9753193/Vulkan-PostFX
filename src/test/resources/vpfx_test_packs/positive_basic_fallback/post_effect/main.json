@@ -1,0 +1,12 @@
+{
+  "targets": {},
+  "passes": [
+    {
+      "id": "final_composite",
+      "vertex_shader": "cap_basic_fallback:composite/final",
+      "fragment_shader": "cap_basic_fallback:composite/final",
+      "inputs": [ { "sampler_name": "In", "target": "minecraft:scene_color" } ],
+      "output": "minecraft:main"
+    }
+  ]
+}

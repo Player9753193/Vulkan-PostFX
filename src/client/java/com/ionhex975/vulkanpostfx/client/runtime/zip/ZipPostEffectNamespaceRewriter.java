@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import com.ionhex975.vulkanpostfx.client.runtime.texture.VpfxRuntimeTextureDescriptor;
 import com.ionhex975.vulkanpostfx.client.runtime.texture.VpfxRuntimeTextureManifest;
 import com.ionhex975.vulkanpostfx.client.shader.uniform.VpfxBuiltinUniformBuffer;
+import com.ionhex975.vulkanpostfx.client.params.VpfxParameterUniformBuffer;
 
 public final class ZipPostEffectNamespaceRewriter {
     private ZipPostEffectNamespaceRewriter() {
@@ -64,7 +65,9 @@ public final class ZipPostEffectNamespaceRewriter {
             rewriteStringField(pass, "fragment_shader", originalNamespace, runtimeNamespace);
             rewriteStringField(pass, "output", originalNamespace, runtimeNamespace);
 
+            stripVpfxOnlyUniformBindingMetadata(pass);
             ensureVpfxBuiltinsUniformBlock(pass);
+            ensureVpfxParamsUniformBlock(pass);
 
             if (pass.has("inputs") && pass.get("inputs").isJsonArray()) {
                 JsonArray inputs = pass.getAsJsonArray("inputs");
@@ -104,6 +107,31 @@ public final class ZipPostEffectNamespaceRewriter {
         }
     }
 
+
+    private static void stripVpfxOnlyUniformBindingMetadata(JsonObject pass) {
+        // uniform_bindings is a VPFX loader/compiler field, not a Minecraft
+        // PostChain field. It must not leak into the materialized resource pack.
+        pass.remove("uniform_bindings");
+
+        if (!pass.has("uniforms") || !pass.get("uniforms").isJsonObject()) {
+            return;
+        }
+
+        JsonObject uniforms = pass.getAsJsonObject("uniforms");
+        java.util.ArrayList<String> toRemove = new java.util.ArrayList<>();
+        for (String key : uniforms.keySet()) {
+            JsonElement value = uniforms.get(key);
+            if (value.isJsonPrimitive()
+                    && value.getAsJsonPrimitive().isString()
+                    && value.getAsString().startsWith("$")) {
+                toRemove.add(key);
+            }
+        }
+        for (String key : toRemove) {
+            uniforms.remove(key);
+        }
+    }
+
     private static void ensureVpfxBuiltinsUniformBlock(JsonObject pass) {
         JsonObject uniforms;
         if (pass.has("uniforms") && pass.get("uniforms").isJsonObject()) {
@@ -140,6 +168,38 @@ public final class ZipPostEffectNamespaceRewriter {
         }
 
         uniforms.add(VpfxBuiltinUniformBuffer.BLOCK_NAME, blockValues);
+    }
+
+
+    private static void ensureVpfxParamsUniformBlock(JsonObject pass) {
+        JsonObject uniforms;
+        if (pass.has("uniforms") && pass.get("uniforms").isJsonObject()) {
+            uniforms = pass.getAsJsonObject("uniforms");
+        } else {
+            uniforms = new JsonObject();
+            pass.add("uniforms", uniforms);
+        }
+
+        if (uniforms.has(VpfxParameterUniformBuffer.BLOCK_NAME)) {
+            return;
+        }
+
+        JsonArray blockValues = new JsonArray();
+        for (int i = 0; i < VpfxParameterUniformBuffer.PARAMETER_SLOT_COUNT; i++) {
+            JsonObject vec4Value = new JsonObject();
+            vec4Value.addProperty("type", "vec4");
+
+            JsonArray value = new JsonArray();
+            value.add(0.0F);
+            value.add(0.0F);
+            value.add(0.0F);
+            value.add(0.0F);
+
+            vec4Value.add("value", value);
+            blockValues.add(vec4Value);
+        }
+
+        uniforms.add(VpfxParameterUniformBuffer.BLOCK_NAME, blockValues);
     }
 
     private static void rewriteStringField(

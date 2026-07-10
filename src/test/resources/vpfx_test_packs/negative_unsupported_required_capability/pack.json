@@ -1,0 +1,16 @@
+{
+  "format_version": 1,
+  "pack_id": "cap_unsupported",
+  "name": "VPFX Capability Fixture cap_unsupported",
+  "version": "1.0.0",
+  "author": "VPFX Test Suite",
+  "entry_post_effect": "post_effect/main.json",
+  "capabilities": {
+    "scene_color": true,
+    "scene_depth": false,
+    "shadow_depth": false,
+    "custom_targets": true,
+    "compute": false
+  },
+  "features": { "required": [ "target_format_rgba16f" ] }
+}

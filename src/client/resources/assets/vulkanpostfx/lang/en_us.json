@@ -180,5 +180,21 @@
   "vulkanpostfx.hud.scene_depth": "Scene depth: %s",
   "vulkanpostfx.hud.shadow_depth": "Shadow depth: %s",
   "vulkanpostfx.hud.colored_lights": "Colored lights: %s",
-  "vulkanpostfx.hud.colored_light_volume": "Colored volume: %s"
+  "vulkanpostfx.hud.colored_light_volume": "Colored volume: %s",
+  "category.vulkanpostfx.parameters": "Parameters",
+  "screen.vulkanpostfx.shaderpacks.tabs.parameters.tooltip": "Pack-defined shader parameters exposed by the active VPFX pack.",
+  "screen.vulkanpostfx.shaderpacks.parameters.none_title": "No adjustable parameters",
+  "screen.vulkanpostfx.shaderpacks.parameters.none_description": "This pack does not define adjustable parameters.",
+  "screen.vulkanpostfx.shaderpacks.parameters.no_active_pack": "No active VPFX pack is selected.",
+  "screen.vulkanpostfx.shaderpacks.parameters.click_cycle": "Click to cycle this parameter. First version uses safe step/cycle controls.",
+  "screen.vulkanpostfx.shaderpacks.action.reset_parameters": "Reset Parameters",
+  "screen.vulkanpostfx.shaderpacks.tooltip.reset_parameters": "Reset all parameters for the active pack to their defaults.",
+  "screen.vulkanpostfx.shaderpacks.status.parameter_updated": "Updated parameter: %s",
+  "screen.vulkanpostfx.shaderpacks.status.parameters_reset": "Pack parameters reset to defaults.",
+  "screen.vulkanpostfx.shaderpacks.parameters.drag_slider": "Drag the slider to adjust this value. Changes apply immediately and save when you release the mouse.",
+  "screen.vulkanpostfx.shaderpacks.parameters.drag_rgb": "Drag the R/G/B sliders to adjust this color. Changes apply immediately and save when you release the mouse.",
+  "screen.vulkanpostfx.shaderpacks.parameters.click_toggle": "Click to toggle this parameter.",
+  "screen.vulkanpostfx.shaderpacks.parameters.default_value": "Default: %s",
+  "screen.vulkanpostfx.shaderpacks.parameters.range_float": "Range: %s – %s",
+  "screen.vulkanpostfx.shaderpacks.parameters.range_int": "Range: %s – %s"
 }

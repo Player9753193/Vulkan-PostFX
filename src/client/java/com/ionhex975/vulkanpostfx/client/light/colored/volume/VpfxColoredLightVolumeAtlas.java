@@ -9,12 +9,13 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.ARGB;
-import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -31,11 +32,29 @@ public final class VpfxColoredLightVolumeAtlas {
     public static final int TILES_PER_ROW = 4;
     public static final int ATLAS_WIDTH = VOLUME_SIZE_X * TILES_PER_ROW;
     public static final int ATLAS_HEIGHT = VOLUME_SIZE_Z * ((VOLUME_SIZE_Y + TILES_PER_ROW - 1) / TILES_PER_ROW);
+    public static final int VOXEL_COUNT = VOLUME_SIZE_X * VOLUME_SIZE_Y * VOLUME_SIZE_Z;
+    private static final int CHANNELS = 4;
+
     public static final float VOXEL_WORLD_SIZE = 1.5F;
+
     public static final boolean OCCLUSION_ENABLED = true;
     public static final int OCCLUSION_MAX_STEPS = 10;
     public static final float OCCLUSION_SOLID_TRANSMISSION = 0.18F;
     public static final float OCCLUSION_MIN_TRANSMISSION = 0.035F;
+
+    public static final boolean SMOOTHING_ENABLED = true;
+    public static final int SMOOTHING_PASSES = 2;
+    public static final float SMOOTHING_CENTER_WEIGHT = 0.58F;
+    public static final float SMOOTHING_FACE_WEIGHT = (1.0F - SMOOTHING_CENTER_WEIGHT) / 6.0F;
+
+    public static final boolean TEMPORAL_STABILIZATION_ENABLED = true;
+    /**
+     * History weight used only when the volume origin is stable. Keeping this
+     * lower than a TAA history weight prevents obvious ghosting when lights are
+     * added or removed, but still damps atlas flicker from occlusion sampling.
+     */
+    public static final float TEMPORAL_HISTORY_WEIGHT = 0.62F;
+
     public static final Identifier TEXTURE_ID = Identifier.fromNamespaceAndPath(VulkanPostFX.MOD_ID, VpfxRuntimeTextureBus.COLORED_LIGHT_VOLUME);
 
     private static DynamicTexture texture;
@@ -46,6 +65,17 @@ public final class VpfxColoredLightVolumeAtlas {
     private static int lastOriginY = Integer.MIN_VALUE;
     private static int lastOriginZ = Integer.MIN_VALUE;
     private static boolean textureRegistered;
+
+    private static float[] rawVolume;
+    private static float[] smoothVolume;
+    private static float[] temporalOutputVolume;
+    private static float[] temporalHistoryVolume;
+    private static boolean temporalHistoryValid;
+    private static double temporalOriginX = Double.NaN;
+    private static double temporalOriginY = Double.NaN;
+    private static double temporalOriginZ = Double.NaN;
+    private static String lastTemporalReason = "no history";
+
     private static final ThreadLocal<BlockPos.MutableBlockPos> OCCLUSION_SAMPLE_POS = ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
     private VpfxColoredLightVolumeAtlas() {
@@ -60,6 +90,7 @@ public final class VpfxColoredLightVolumeAtlas {
         lastOriginX = Integer.MIN_VALUE;
         lastOriginY = Integer.MIN_VALUE;
         lastOriginZ = Integer.MIN_VALUE;
+        resetTemporalHistory(reason == null || reason.isBlank() ? "invalidated" : reason);
         state = VpfxColoredLightVolumeState.unavailable(reason);
         VpfxRuntimeTextureBus.markUnavailable(VpfxRuntimeTextureBus.COLORED_LIGHT_VOLUME, state.reason());
     }
@@ -92,6 +123,7 @@ public final class VpfxColoredLightVolumeAtlas {
         }
 
         ensureTexture(minecraft);
+        ensureVolumeArrays();
         buildAtlas(minecraft.level, snapshot);
         texture.upload();
 
@@ -128,14 +160,37 @@ public final class VpfxColoredLightVolumeAtlas {
         }
     }
 
+    private static void ensureVolumeArrays() {
+        int size = VOXEL_COUNT * CHANNELS;
+        if (rawVolume == null || rawVolume.length != size) {
+            rawVolume = new float[size];
+        }
+        if (smoothVolume == null || smoothVolume.length != size) {
+            smoothVolume = new float[size];
+        }
+        if (temporalOutputVolume == null || temporalOutputVolume.length != size) {
+            temporalOutputVolume = new float[size];
+        }
+        if (temporalHistoryVolume == null || temporalHistoryVolume.length != size) {
+            temporalHistoryVolume = new float[size];
+            resetTemporalHistory("history buffer recreated");
+        }
+    }
+
     private static void clearTexture(Minecraft minecraft, String reason) {
         if (!RenderSystem.isOnRenderThread()) {
+            resetTemporalHistory(reason);
             state = VpfxColoredLightVolumeState.unavailable(reason);
             VpfxRuntimeTextureBus.markUnavailable(VpfxRuntimeTextureBus.COLORED_LIGHT_VOLUME, state.reason());
             return;
         }
 
         ensureTexture(minecraft);
+        ensureVolumeArrays();
+        Arrays.fill(rawVolume, 0.0F);
+        Arrays.fill(smoothVolume, 0.0F);
+        Arrays.fill(temporalOutputVolume, 0.0F);
+        resetTemporalHistory(reason == null || reason.isBlank() ? "no colored lights" : reason);
         fillImage(0);
         texture.upload();
         state = new VpfxColoredLightVolumeState(
@@ -160,6 +215,13 @@ public final class VpfxColoredLightVolumeAtlas {
                 0,
                 0,
                 1.0F,
+                SMOOTHING_ENABLED,
+                SMOOTHING_PASSES,
+                0,
+                TEMPORAL_STABILIZATION_ENABLED,
+                TEMPORAL_HISTORY_WEIGHT,
+                false,
+                lastTemporalReason,
                 0.0F,
                 0.0F,
                 0.0F,
@@ -183,12 +245,8 @@ public final class VpfxColoredLightVolumeAtlas {
         double originY = snapshot.originY() + 1.0D - (VOLUME_SIZE_Y * VOXEL_WORLD_SIZE) * 0.5D;
         double originZ = snapshot.originZ() + 0.5D - (VOLUME_SIZE_Z * VOXEL_WORLD_SIZE) * 0.5D;
 
-        int contributing = 0;
+        Arrays.fill(rawVolume, 0.0F);
         OcclusionStats occlusionStats = new OcclusionStats();
-        float maxR = 0.0F;
-        float maxG = 0.0F;
-        float maxB = 0.0F;
-        float maxA = 0.0F;
 
         for (int y = 0; y < VOLUME_SIZE_Y; y++) {
             for (int z = 0; z < VOLUME_SIZE_Z; z++) {
@@ -225,29 +283,31 @@ public final class VpfxColoredLightVolumeAtlas {
                         }
 
                         float energy = light.intensity() * falloff * transmission;
-
                         r += light.red() * energy;
                         g += light.green() * energy;
                         b += light.blue() * energy;
                     }
 
-                    float alpha = Math.min(1.0F, (float) Math.sqrt(r * r + g * g + b * b) * 0.55F);
-                    float outR = compress(r);
-                    float outG = compress(g);
-                    float outB = compress(b);
-                    if (alpha > 0.003F) {
-                        contributing++;
-                    }
-                    maxR = Math.max(maxR, outR);
-                    maxG = Math.max(maxG, outG);
-                    maxB = Math.max(maxB, outB);
-                    maxA = Math.max(maxA, alpha);
-
-                    setVoxel(x, y, z, outR, outG, outB, alpha);
+                    int base = volumeIndex(x, y, z);
+                    rawVolume[base] = compress(r);
+                    rawVolume[base + 1] = compress(g);
+                    rawVolume[base + 2] = compress(b);
+                    rawVolume[base + 3] = Math.min(1.0F, (float) Math.sqrt(r * r + g * g + b * b) * 0.55F);
                 }
             }
         }
 
+        int smoothingSamples = 0;
+        float[] stabilized = rawVolume;
+        if (SMOOTHING_ENABLED && SMOOTHING_PASSES > 0) {
+            stabilized = applySmoothing(rawVolume, smoothVolume, SMOOTHING_PASSES);
+            smoothingSamples = VOXEL_COUNT * SMOOTHING_PASSES;
+        }
+
+        TemporalResult temporal = applyTemporal(stabilized, originX, originY, originZ);
+        writeImageFromVolume(temporal.output());
+
+        VolumeStats volumeStats = computeVolumeStats(temporal.output());
         long elapsed = System.nanoTime() - startNanos;
         state = new VpfxColoredLightVolumeState(
                 true,
@@ -265,19 +325,157 @@ public final class VpfxColoredLightVolumeAtlas {
                 snapshot.frameEpoch(),
                 elapsed,
                 snapshot.lightCount(),
-                contributing,
+                volumeStats.contributingVoxels,
                 OCCLUSION_ENABLED,
                 occlusionStats.rayCount,
                 occlusionStats.blockedRayCount,
                 occlusionStats.sampleCount,
                 occlusionStats.averageTransmission(),
-                maxR,
-                maxG,
-                maxB,
-                maxA,
+                SMOOTHING_ENABLED,
+                SMOOTHING_PASSES,
+                smoothingSamples,
+                TEMPORAL_STABILIZATION_ENABLED,
+                TEMPORAL_HISTORY_WEIGHT,
+                temporal.historyValidAfter(),
+                temporal.reason(),
+                volumeStats.maxR,
+                volumeStats.maxG,
+                volumeStats.maxB,
+                volumeStats.maxA,
                 TEXTURE_ID,
                 snapshot.lightCount() == 0 ? "blank atlas" : "ok"
         );
+    }
+
+    private static float[] applySmoothing(float[] source, float[] scratch, int passes) {
+        float[] read = source;
+        float[] write = scratch;
+        for (int pass = 0; pass < passes; pass++) {
+            for (int y = 0; y < VOLUME_SIZE_Y; y++) {
+                for (int z = 0; z < VOLUME_SIZE_Z; z++) {
+                    for (int x = 0; x < VOLUME_SIZE_X; x++) {
+                        int base = volumeIndex(x, y, z);
+                        int xp = Math.min(VOLUME_SIZE_X - 1, x + 1);
+                        int xm = Math.max(0, x - 1);
+                        int yp = Math.min(VOLUME_SIZE_Y - 1, y + 1);
+                        int ym = Math.max(0, y - 1);
+                        int zp = Math.min(VOLUME_SIZE_Z - 1, z + 1);
+                        int zm = Math.max(0, z - 1);
+
+                        int xpb = volumeIndex(xp, y, z);
+                        int xmb = volumeIndex(xm, y, z);
+                        int ypb = volumeIndex(x, yp, z);
+                        int ymb = volumeIndex(x, ym, z);
+                        int zpb = volumeIndex(x, y, zp);
+                        int zmb = volumeIndex(x, y, zm);
+
+                        for (int c = 0; c < CHANNELS; c++) {
+                            write[base + c] = read[base + c] * SMOOTHING_CENTER_WEIGHT
+                                    + (read[xpb + c]
+                                    + read[xmb + c]
+                                    + read[ypb + c]
+                                    + read[ymb + c]
+                                    + read[zpb + c]
+                                    + read[zmb + c]) * SMOOTHING_FACE_WEIGHT;
+                        }
+                    }
+                }
+            }
+
+            float[] tmp = read;
+            read = write;
+            write = tmp;
+        }
+        return read;
+    }
+
+    private static TemporalResult applyTemporal(float[] current, double originX, double originY, double originZ) {
+        if (!TEMPORAL_STABILIZATION_ENABLED) {
+            System.arraycopy(current, 0, temporalOutputVolume, 0, current.length);
+            System.arraycopy(temporalOutputVolume, 0, temporalHistoryVolume, 0, current.length);
+            temporalHistoryValid = true;
+            temporalOriginX = originX;
+            temporalOriginY = originY;
+            temporalOriginZ = originZ;
+            lastTemporalReason = "disabled; current copied to history";
+            return new TemporalResult(temporalOutputVolume, temporalHistoryValid, lastTemporalReason);
+        }
+
+        boolean sameOrigin = temporalHistoryValid
+                && Double.compare(temporalOriginX, originX) == 0
+                && Double.compare(temporalOriginY, originY) == 0
+                && Double.compare(temporalOriginZ, originZ) == 0;
+
+        if (!sameOrigin) {
+            System.arraycopy(current, 0, temporalOutputVolume, 0, current.length);
+            System.arraycopy(current, 0, temporalHistoryVolume, 0, current.length);
+            temporalHistoryValid = true;
+            temporalOriginX = originX;
+            temporalOriginY = originY;
+            temporalOriginZ = originZ;
+            lastTemporalReason = "history reset: volume origin changed or no previous history";
+            return new TemporalResult(temporalOutputVolume, temporalHistoryValid, lastTemporalReason);
+        }
+
+        float currentWeight = 1.0F - TEMPORAL_HISTORY_WEIGHT;
+        for (int i = 0; i < current.length; i++) {
+            float blended = temporalHistoryVolume[i] * TEMPORAL_HISTORY_WEIGHT + current[i] * currentWeight;
+            temporalOutputVolume[i] = Math.max(0.0F, Math.min(1.0F, blended));
+        }
+        System.arraycopy(temporalOutputVolume, 0, temporalHistoryVolume, 0, current.length);
+        temporalOriginX = originX;
+        temporalOriginY = originY;
+        temporalOriginZ = originZ;
+        lastTemporalReason = "history reused";
+        return new TemporalResult(temporalOutputVolume, true, lastTemporalReason);
+    }
+
+    private static void resetTemporalHistory(String reason) {
+        temporalHistoryValid = false;
+        temporalOriginX = Double.NaN;
+        temporalOriginY = Double.NaN;
+        temporalOriginZ = Double.NaN;
+        lastTemporalReason = reason == null || reason.isBlank() ? "history reset" : reason;
+        if (temporalHistoryVolume != null) {
+            Arrays.fill(temporalHistoryVolume, 0.0F);
+        }
+    }
+
+    private static void writeImageFromVolume(float[] volume) {
+        for (int y = 0; y < VOLUME_SIZE_Y; y++) {
+            for (int z = 0; z < VOLUME_SIZE_Z; z++) {
+                for (int x = 0; x < VOLUME_SIZE_X; x++) {
+                    int base = volumeIndex(x, y, z);
+                    setVoxel(
+                            x,
+                            y,
+                            z,
+                            volume[base],
+                            volume[base + 1],
+                            volume[base + 2],
+                            volume[base + 3]
+                    );
+                }
+            }
+        }
+    }
+
+    private static VolumeStats computeVolumeStats(float[] volume) {
+        VolumeStats stats = new VolumeStats();
+        for (int base = 0; base < volume.length; base += CHANNELS) {
+            float r = volume[base];
+            float g = volume[base + 1];
+            float b = volume[base + 2];
+            float a = volume[base + 3];
+            if (a > 0.003F) {
+                stats.contributingVoxels++;
+            }
+            stats.maxR = Math.max(stats.maxR, r);
+            stats.maxG = Math.max(stats.maxG, g);
+            stats.maxB = Math.max(stats.maxB, b);
+            stats.maxA = Math.max(stats.maxA, a);
+        }
+        return stats;
     }
 
     private static float occlusionTransmission(
@@ -359,6 +557,10 @@ public final class VpfxColoredLightVolumeAtlas {
         return 0.18F;
     }
 
+    private static int volumeIndex(int x, int y, int z) {
+        return (((y * VOLUME_SIZE_Z) + z) * VOLUME_SIZE_X + x) * CHANNELS;
+    }
+
     private static void setVoxel(int x, int y, int z, float red, float green, float blue, float alpha) {
         int tileX = y % TILES_PER_ROW;
         int tileY = y / TILES_PER_ROW;
@@ -392,6 +594,18 @@ public final class VpfxColoredLightVolumeAtlas {
         float clamped = Math.max(0.0F, Math.min(1.0F, value));
         return Math.max(0, Math.min(255, Math.round(clamped * 255.0F)));
     }
+
+    private record TemporalResult(float[] output, boolean historyValidAfter, String reason) {
+    }
+
+    private static final class VolumeStats {
+        int contributingVoxels;
+        float maxR;
+        float maxG;
+        float maxB;
+        float maxA;
+    }
+
     private static final class OcclusionStats {
         int rayCount;
         int blockedRayCount;
@@ -405,5 +619,4 @@ public final class VpfxColoredLightVolumeAtlas {
             return (float) Math.max(0.0D, Math.min(1.0D, transmissionSum / (double) rayCount));
         }
     }
-
 }

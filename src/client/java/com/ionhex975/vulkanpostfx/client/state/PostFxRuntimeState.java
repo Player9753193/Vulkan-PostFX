@@ -1,6 +1,7 @@
 package com.ionhex975.vulkanpostfx.client.state;
 
 import com.ionhex975.vulkanpostfx.client.effect.PostFxEffectRegistry;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSessionManager;
 import com.ionhex975.vulkanpostfx.client.runtime.vpfx.VpfxPostChainBackend;
 import com.ionhex975.vulkanpostfx.client.runtime.vpfx.VpfxRuntimeBackend;
 import com.ionhex975.vulkanpostfx.client.runtime.vpfx.VpfxRuntimeBackendCapabilities;
@@ -16,6 +17,16 @@ import net.minecraft.resources.Identifier;
  * 6. 是否请求在下一帧重新应用效果（用于资源热重载后恢复）；
  * 7. 当前调试效果逻辑名（builtin fallback 使用）；
  * 8. 当前外部 ZIP 运行时入口 post effect id（若存在，则优先使用）。
+ *
+ * NR-3.3/NR-3.4: {@code nativeRuntimeFallback*} 这组字段（{@link #markNativeRuntimeFallback},
+ * {@link #isNativeRuntimeFallbackActive}, {@link #getNativeRuntimeFallbackSummary} 等）是
+ * HUD / 诊断导出 / doctor 报告用的只读镜像，不是决策事实源 —— native backend 选择
+ * （{@code VpfxNativeRuntimeSupport.selectBackendResult}）和 native 执行门控
+ * （{@code VpfxNativeRuntimeSupport.isExecutionAllowedForSession}）都只读取
+ * {@code VpfxActiveEffectSession} 自身的 per-activation 状态，从不读取这里。新 activation
+ * 开始时仍会通过 {@code ActivePostEffectBridge.beginNewActivation} 清空这组镜像字段，
+ * 但即使清空被跳过或镜像被脏写，也不会影响任何 native 决策 —— 见
+ * {@code VpfxActivationRetrySmokeTest} 中的 dirty-mirror 回归测试。
  */
 public final class PostFxRuntimeState {
     private static volatile boolean clientInitialized;
@@ -160,15 +171,20 @@ public final class PostFxRuntimeState {
     }
 
     public static void setDebugEffectEnabled(boolean enabled) {
-        if (debugEffectEnabled != enabled) {
+        boolean wasEnabled = debugEffectEnabled;
+        if (wasEnabled != enabled) {
             reapplyRequested = true;
         }
         debugEffectEnabled = enabled;
+        if (wasEnabled && !enabled) {
+            // NR-3.0: effect disabled ends native target usage for now; free session-owned
+            // GPU targets. The session survives and rebuilds them lazily on re-enable.
+            VpfxActiveEffectSessionManager.releaseActiveSessionTargetResources("debug effect disabled");
+        }
     }
 
     public static boolean toggleDebugEffectEnabled() {
-        debugEffectEnabled = !debugEffectEnabled;
-        reapplyRequested = true;
+        setDebugEffectEnabled(!debugEffectEnabled);
         return debugEffectEnabled;
     }
 

@@ -86,18 +86,23 @@ void main() {
     vec4 scene = texture(InSampler, texCoord);
     vec3 color = scene.rgb;
 
-    vec3 coloredLight = vpfx_accumulateColoredVolume(texCoord, DepthSampler, ColoredLightVolumeSampler);
+    if (!vpfx_Param_enabled) {
+        fragColor = scene;
+        return;
+    }
+
+    vec3 coloredLight = vpfx_accumulateColoredVolume(texCoord, DepthSampler, ColoredLightVolumeSampler) * max(vpfx_Param_strength, 0.0);
 
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
     float darkMask = 1.0 - smoothstep(0.18, 0.92, luma);
     float midMask = 1.0 - smoothstep(0.55, 1.0, luma);
-    float lightStrength = clamp(0.30 + 0.95 * darkMask + 0.30 * midMask, 0.20, 1.35);
+    float lightStrength = clamp(0.30 + max(vpfx_Param_dark_boost, 0.0) * darkMask + 0.30 * midMask, 0.20, 1.35);
 
     vec3 lifted = color + coloredLight * lightStrength;
 
     // Mild exposure curve: makes torch/soul-light volumes show up in caves and
     // night scenes while avoiding full-screen white-out in already bright areas.
-    vec3 exposed = vec3(1.0) - exp(-lifted * 1.20);
+    vec3 exposed = vec3(1.0) - exp(-lifted * max(vpfx_Param_exposure, 0.001));
     float exposureMix = clamp(length(coloredLight) * (0.16 + 0.38 * darkMask), 0.0, 0.42);
     vec3 result = mix(lifted, exposed, exposureMix);
 

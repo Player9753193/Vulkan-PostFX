@@ -48,6 +48,26 @@ layout(std140) uniform VpfxBuiltins {
     mat4 vpfx_ShadowViewProjectionMatrix;
 };
 
+layout(std140) uniform VpfxParams {
+    vec4 vpfx_ParamVec4[32];
+};
+
+float vpfx_paramFloat(int slot) {
+    return vpfx_ParamVec4[slot].x;
+}
+
+int vpfx_paramInt(int slot) {
+    return int(floor(vpfx_ParamVec4[slot].x + 0.5));
+}
+
+bool vpfx_paramBool(int slot) {
+    return vpfx_ParamVec4[slot].x > 0.5;
+}
+
+vec3 vpfx_paramColor(int slot) {
+    return vpfx_ParamVec4[slot].rgb;
+}
+
 #define vpfx_Time           (vpfx_TimeInfo.x)
 #define vpfx_DeltaTime      (vpfx_TimeInfo.y)
 #define vpfx_GameTime       (vpfx_TimeInfo.z)

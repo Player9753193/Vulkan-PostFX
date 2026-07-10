@@ -76,7 +76,7 @@ public final class ZipPackMaterializer {
         Files.createDirectories(mainJsonPath.getParent());
         Files.writeString(mainJsonPath, rewrittenMainJson, StandardCharsets.UTF_8);
 
-        preprocessAndCopyZipShaderTree(activePack.sourcePath(), runtimeRoot, runtimeNamespace);
+        preprocessAndCopyZipShaderTree(activePack, runtimeRoot, runtimeNamespace);
         materializeDeclaredTextures(activePack, runtimeRoot, runtimeTextureManifest);
 
         VpfxRuntimeTextureManifestWriter.write(runtimeTextureManifest, runtimeRoot);
@@ -197,12 +197,13 @@ public final class ZipPackMaterializer {
     }
 
     private static void preprocessAndCopyZipShaderTree(
-            Path zipPath,
+            ShaderPackContainer activePack,
             Path runtimeRoot,
             String runtimeNamespace
     ) throws IOException {
+        Path zipPath = activePack.sourcePath();
         try (ZipFile zipFile = new ZipFile(zipPath.toFile())) {
-            VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile);
+            VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile, activePack.vpfxDefinition().getManifest());
 
             var entries = zipFile.entries();
             while (entries.hasMoreElements()) {

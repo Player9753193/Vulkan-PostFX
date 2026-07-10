@@ -11,9 +11,11 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTexture;
 import net.minecraft.client.Minecraft;
 
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSessionManager;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.graph.VpfxNativeGraphPlanner;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.graph.VpfxNativeGraphPlanResult;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.framegraph.VpfxNativeFrameGraphExecutor;
+import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.framegraph.VpfxNativeTargetResourceSession;
 
 public final class VpfxNativeTransientTargetDryRun {
 
@@ -136,18 +138,50 @@ public final class VpfxNativeTransientTargetDryRun {
 		lastWidth = width;
 		lastHeight = height;
 
-		TextureTarget transientTarget = null;
+		RenderTarget transientTarget = null;
+		boolean sessionOwnedTransient = false;
 		VpfxNativeExecutionResult result;
 
 		try {
 			try {
-				transientTarget = new TextureTarget(
-						"VPFX NR-1F-D diagnostic transientColor",
-						width,
-						height,
-						false,
-						TRANSIENT_FORMAT
-				);
+				// NR-3.0: prefer the session-scoped reusable diagnostic transient so this
+				// legacy fullscreen path stops creating/destroying a target every frame.
+				VpfxNativeTargetResourceSession sessionResources =
+						VpfxActiveEffectSessionManager.getActiveSession().targetResourceSession();
+				if (sessionResources != null) {
+					if (sessionResources.disposed()) {
+						// NR-3.1: a disposed resource session must fail into the session's
+						// PostChain fallback, never silently allocate per-frame targets.
+						return VpfxNativeExecutionResult.builder()
+								.attempted(true)
+								.fallbackReason("session target resources are disposed; native diagnostic draw refused")
+								.failureStage(VpfxNativeFailureStage.TARGET_RESOURCES_DISPOSED)
+								.failureMessage("resource session disposed; no per-frame fallback allowed")
+								.postChainFallbackExpected(true)
+								.build();
+					}
+					transientTarget = sessionResources.acquireDiagnosticTransient(width, height);
+					if (transientTarget == null) {
+						return VpfxNativeExecutionResult.builder()
+								.attempted(true)
+								.fallbackReason("session-scoped diagnostic transient creation failed")
+								.failureStage(VpfxNativeFailureStage.TRANSIENT_TARGET_CREATE)
+								.failureMessage("session resource acquire returned null; previous resources remain valid")
+								.postChainFallbackExpected(true)
+								.build();
+					}
+					sessionOwnedTransient = true;
+				}
+
+				if (transientTarget == null) {
+					transientTarget = new TextureTarget(
+							"VPFX NR-1F-D diagnostic transientColor",
+							width,
+							height,
+							false,
+							TRANSIENT_FORMAT
+					);
+				}
 			} catch (Exception e) {
 				return VpfxNativeExecutionResult.builder()
 						.attempted(true)
@@ -249,10 +283,16 @@ public final class VpfxNativeTransientTargetDryRun {
 					.postChainFallbackExpected(true)
 					.build();
 		} finally {
-			if (transientTarget != null) {
+			// Session-owned transients are reused across frames and disposed with the session.
+			if (transientTarget != null && !sessionOwnedTransient) {
 				try {
 					transientTarget.destroyBuffers();
-				} catch (Exception ignored) {
+				} catch (Exception e) {
+					VulkanPostFX.LOGGER.warn(
+							"[{}] VPFX NR-3.1: failed to destroy diagnostic transient target (continuing): targetId=diagnostic_transientColor, reason=per-frame diagnostic cleanup",
+							VulkanPostFX.MOD_ID,
+							e
+					);
 				}
 			}
 		}

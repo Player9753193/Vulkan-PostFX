@@ -15,7 +15,8 @@ import java.util.zip.ZipFile;
  * - parse manifest
  * - resolve runtime capabilities
  * - parse graph
- * - validate graph/capabilities
+ * - validate graph/capabilities/uniform bindings
+ * - build backend-neutral runtime graph
  * - 检查 shader 资源文件存在
  * - 检查 shader include 可展开
  */
@@ -24,22 +25,46 @@ public final class VpfxNativeZipPackLoader {
     private final VpfxGraphParser graphParser = new VpfxGraphParser();
     private final VpfxCapabilityResolver capabilityResolver = new VpfxCapabilityResolver();
     private final VpfxGraphValidator graphValidator = new VpfxGraphValidator();
+    private final VpfxRuntimeGraphBuilder runtimeGraphBuilder = new VpfxRuntimeGraphBuilder();
 
     /**
+     * Legacy throwing API.
+     *
      * @return null 表示不是 VPFX native pack（没有 pack.json）
      */
     public VpfxNativePackDefinition tryLoad(Path zipPath)
             throws VpfxPackLoadException {
+        VpfxPackLoadResult result = loadDetailed(zipPath);
+        if (result.notVpfx()) {
+            return null;
+        }
+        if (result.failed()) {
+            throw result.toException();
+        }
+        return result.definition();
+    }
+
+    /**
+     * New non-throwing API for UI/diagnostics/fallback. A broken pack returns
+     * FAILURE instead of escaping as an opaque exception.
+     */
+    public VpfxPackLoadResult loadDetailed(Path zipPath) {
         try (ZipFile zipFile = new ZipFile(zipPath.toFile())) {
             if (zipFile.getEntry("pack.json") == null) {
-                return null;
+                return VpfxPackLoadResult.notVpfx(zipPath);
             }
 
             VpfxPackManifest manifest;
             try {
                 manifest = manifestParser.parse(zipFile);
             } catch (VpfxManifestParseException e) {
-                throw new VpfxPackLoadException(e.getCode(), e.getFieldPath(), e.getMessage());
+                return VpfxPackLoadResult.failure(
+                        zipPath,
+                        VpfxPackFailureStage.MANIFEST_PARSE,
+                        e.getCode(),
+                        e.getFieldPath(),
+                        e.getMessage()
+                );
             }
 
             VpfxRuntimeCapabilities runtimeCapabilities = capabilityResolver.resolve();
@@ -47,7 +72,13 @@ public final class VpfxNativeZipPackLoader {
             try {
                 graph = graphParser.parse(zipFile, manifest.getEntryPostEffect());
             } catch (VpfxGraphParseException e) {
-                throw new VpfxPackLoadException(e.getCode(), e.getPath(), e.getMessage());
+                return VpfxPackLoadResult.failure(
+                        zipPath,
+                        VpfxPackFailureStage.GRAPH_PARSE,
+                        e.getCode(),
+                        e.getPath(),
+                        e.getMessage()
+                );
             }
 
             List<VpfxValidationMessage> messages =
@@ -55,27 +86,105 @@ public final class VpfxNativeZipPackLoader {
 
             for (VpfxValidationMessage message : messages) {
                 if (message.getSeverity() == VpfxValidationMessage.Severity.FATAL) {
-                    throw new VpfxPackLoadException(message.getCode(), message.getPath(), message.getMessage());
+                    return VpfxPackLoadResult.failure(
+                            zipPath,
+                            VpfxPackFailureStage.GRAPH_VALIDATE,
+                            message.getCode(),
+                            message.getPath(),
+                            message.getMessage()
+                    );
                 }
             }
 
-            validateShaderFilesExistAndPreprocess(zipFile, graph);
+            VpfxRuntimeGraph runtimeGraph;
+            try {
+                runtimeGraph = runtimeGraphBuilder.build(manifest, graph);
+            } catch (RuntimeException e) {
+                return VpfxPackLoadResult.failure(
+                        zipPath,
+                        VpfxPackFailureStage.RUNTIME_GRAPH_BUILD,
+                        "R001",
+                        manifest.getEntryPostEffect(),
+                        "Failed to build VPFX runtime graph: " + e.getMessage()
+                );
+            }
+
+            try {
+                validateShaderFilesExistAndPreprocess(zipFile, manifest, graph);
+            } catch (VpfxPackLoadException e) {
+                return VpfxPackLoadResult.failure(
+                        zipPath,
+                        stageFromShaderCode(e.getCode()),
+                        e.getCode(),
+                        e.getPath(),
+                        e.getMessage()
+                );
+            }
+
+            // 1.16.0 capability semantic validation (parser handled syntax only). Uses the
+            // single production resolver on the validated RuntimeGraph; explicit declarations
+            // never bypass inference and unsupported required capabilities fail the load.
+            java.util.List<VpfxValidationMessage> capabilityMessages = new java.util.ArrayList<>(messages);
+            com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxCapabilityRequirements requirements =
+                    com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxPackCapabilityResolver
+                            .resolve(manifest, runtimeGraph);
+            for (String warning : requirements.warnings()) {
+                capabilityMessages.add(new VpfxValidationMessage(
+                        VpfxValidationMessage.Severity.WARNING, "C002", "features", warning));
+            }
+            var nativeProfile = com.ionhex975.vulkanpostfx.client.pack.vpfx.capability
+                    .VpfxBackendCapabilityProfile.nativeProfile();
+            var postChainProfile = com.ionhex975.vulkanpostfx.client.pack.vpfx.capability
+                    .VpfxBackendCapabilityProfile.postChainProfile();
+            for (var capability : requirements.required()) {
+                boolean anyBackend = nativeProfile.providesUnconditionally(capability)
+                        || nativeProfile.providesConditionally(capability)
+                        || postChainProfile.providesUnconditionally(capability)
+                        || postChainProfile.providesConditionally(capability);
+                if (!anyBackend) {
+                    return VpfxPackLoadResult.failure(
+                            zipPath,
+                            VpfxPackFailureStage.GRAPH_VALIDATE,
+                            "C001",
+                            "features.required",
+                            "Required capability '" + capability.jsonName()
+                                    + "' is not supported by any backend (maturity="
+                                    + capability.maturity() + "). Evidence: "
+                                    + requirements.evidenceFor(capability)
+                    );
+                }
+                boolean postChainProvides = postChainProfile.providesUnconditionally(capability)
+                        || postChainProfile.providesConditionally(capability);
+                if (!postChainProvides
+                        && manifest.getBackendPolicy().fallback()
+                                == com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxBackendPolicy.Fallback.POSTCHAIN) {
+                    capabilityMessages.add(new VpfxValidationMessage(
+                            VpfxValidationMessage.Severity.WARNING, "C003", "backend.fallback",
+                            "backend.fallback=postchain, but required capability '" + capability.jsonName()
+                                    + "' is never provided by minecraft_postchain; the PostChain fallback will be unavailable"));
+                }
+            }
+            messages = capabilityMessages;
 
             VulkanPostFX.LOGGER.info(
-                    "[{}] VPFX native pack loaded: id='{}', name='{}', version='{}', entryPostEffect='{}', targets={}, passes={}, runtimeCapabilities={}",
+                    "[{}] VPFX native pack loaded: id='{}', name='{}', version='{}', entryPostEffect='{}', runtimeGraph={}, runtimeCapabilities={}",
                     VulkanPostFX.MOD_ID,
                     manifest.getPackId(),
                     manifest.getName(),
                     manifest.getVersion(),
                     manifest.getEntryPostEffect(),
-                    graph.getTargets().size(),
-                    graph.getPasses().size(),
+                    runtimeGraph.describe(),
                     runtimeCapabilities
             );
 
-            return new VpfxNativePackDefinition(zipPath, manifest, graph, messages);
+            return VpfxPackLoadResult.success(
+                    zipPath,
+                    new VpfxNativePackDefinition(zipPath, manifest, graph, runtimeGraph, messages)
+            );
         } catch (IOException e) {
-            throw new VpfxPackLoadException(
+            return VpfxPackLoadResult.failure(
+                    zipPath,
+                    VpfxPackFailureStage.ZIP_OPEN,
                     "Z001",
                     zipPath.toString(),
                     "Failed to open zip file: " + e.getMessage()
@@ -83,9 +192,16 @@ public final class VpfxNativeZipPackLoader {
         }
     }
 
-    private void validateShaderFilesExistAndPreprocess(ZipFile zipFile, VpfxGraphDefinition graph)
+    private VpfxPackFailureStage stageFromShaderCode(String code) {
+        if ("S004".equals(code) || "S005".equals(code)) {
+            return VpfxPackFailureStage.SHADER_PREPROCESS;
+        }
+        return VpfxPackFailureStage.RESOURCE_RESOLVE;
+    }
+
+    private void validateShaderFilesExistAndPreprocess(ZipFile zipFile, VpfxPackManifest manifest, VpfxGraphDefinition graph)
             throws VpfxPackLoadException {
-        VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile);
+        VpfxShaderSourcePreprocessor preprocessor = new VpfxShaderSourcePreprocessor(zipFile, manifest);
 
         for (int i = 0; i < graph.getPasses().size(); i++) {
             VpfxPassDefinition pass = graph.getPasses().get(i);

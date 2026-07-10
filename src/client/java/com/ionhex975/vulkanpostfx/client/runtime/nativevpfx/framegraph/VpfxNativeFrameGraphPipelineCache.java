@@ -5,6 +5,7 @@ import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativePipelineKe
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.graph.VpfxNativeInputBinding;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.graph.VpfxNativePassNode;
 import com.ionhex975.vulkanpostfx.client.shader.uniform.VpfxBuiltinUniformBuffer;
+import com.ionhex975.vulkanpostfx.client.params.VpfxParameterUniformBuffer;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.pipeline.BindGroupLayout;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
@@ -18,9 +19,24 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 public final class VpfxNativeFrameGraphPipelineCache {
-    private static final BindGroupLayout VPFX_BUILTINS_LAYOUT =
+    /**
+     * VPFX-owned uniform blocks must live in the same native bind group.
+     *
+     * Minecraft/PostChain can represent custom uniform blocks by name, but the
+     * native RenderPipeline path is stricter about bind-group layout ordering.
+     * Keeping VpfxBuiltins and VpfxParams in separate VPFX bind groups caused
+     * user pipelines to become invalid on some backends and forced every VPFX
+     * pack through the PostChain fallback after parameter support was added.
+     *
+     * One VPFX uniform bind group with both UBOs preserves the old group count:
+     *   0 = globals
+     *   1 = samplers
+     *   2 = VPFX uniforms { VpfxBuiltins, VpfxParams }
+     */
+    private static final BindGroupLayout VPFX_UNIFORMS_LAYOUT =
             BindGroupLayout.builder()
                     .withUniform(VpfxBuiltinUniformBuffer.BLOCK_NAME, UniformType.UNIFORM_BUFFER)
+                    .withUniform(VpfxParameterUniformBuffer.BLOCK_NAME, UniformType.UNIFORM_BUFFER)
                     .build();
 
     private static final Map<VpfxNativePipelineKey, RenderPipeline> SUCCESS_CACHE = new LinkedHashMap<>();
@@ -34,7 +50,7 @@ public final class VpfxNativeFrameGraphPipelineCache {
             String packId,
             VpfxNativePassNode pass
     ) {
-        VpfxNativePipelineKey key = createKey(packId, pass);
+        VpfxNativePipelineKey key = createKey(runtimeNamespace, packId, pass);
 
         RenderPipeline cached = SUCCESS_CACHE.get(key);
         if (cached != null) {
@@ -62,7 +78,7 @@ public final class VpfxNativeFrameGraphPipelineCache {
             RenderPipeline pipeline = RenderPipeline.builder()
                     .withBindGroupLayout(BindGroupLayouts.GLOBALS)
                     .withBindGroupLayout(samplerLayout)
-                    .withBindGroupLayout(VPFX_BUILTINS_LAYOUT)
+                    .withBindGroupLayout(VPFX_UNIFORMS_LAYOUT)
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                     .withCull(false)
                     .withVertexShader(vertexShaderId)
@@ -79,7 +95,7 @@ public final class VpfxNativeFrameGraphPipelineCache {
                     vertexShaderId,
                     fragmentShaderId,
                     samplerConvention(pass),
-                    VpfxBuiltinUniformBuffer.BLOCK_NAME
+                    VpfxBuiltinUniformBuffer.BLOCK_NAME + "," + VpfxParameterUniformBuffer.BLOCK_NAME
             );
             return pipeline;
         } catch (Throwable t) {
@@ -96,6 +112,15 @@ public final class VpfxNativeFrameGraphPipelineCache {
 
     public static void clear() {
         SUCCESS_CACHE.clear();
+        FAILURE_CACHE.clear();
+    }
+
+    /**
+     * NR-3.3: failure decisions are activation-scoped and must be recomputed by every new
+     * activation; successfully created pipelines are safe reusable compiled resources and
+     * stay cached. Called at every activation start.
+     */
+    public static void clearFailures() {
         FAILURE_CACHE.clear();
     }
 
@@ -130,9 +155,10 @@ public final class VpfxNativeFrameGraphPipelineCache {
         return message != null && message.contains("runtime shader source unavailable");
     }
 
-    private static VpfxNativePipelineKey createKey(String packId, VpfxNativePassNode pass) {
+    private static VpfxNativePipelineKey createKey(String runtimeNamespace, String packId, VpfxNativePassNode pass) {
+        String namespace = runtimeNamespace == null || runtimeNamespace.isBlank() ? "unknown_namespace" : runtimeNamespace;
         return new VpfxNativePipelineKey(
-                packId,
+                packId + "@" + namespace,
                 pass.passId(),
                 pass.passType(),
                 pass.vertexShaderRef(),
@@ -140,7 +166,9 @@ public final class VpfxNativeFrameGraphPipelineCache {
                 "RGBA8_UNORM",
                 "",
                 "",
-                samplerConvention(pass) + ";uniform=" + VpfxBuiltinUniformBuffer.BLOCK_NAME
+                samplerConvention(pass)
+                        + ";runtimeNamespace=" + namespace
+                        + ";uniforms=" + VpfxBuiltinUniformBuffer.BLOCK_NAME + "+" + VpfxParameterUniformBuffer.BLOCK_NAME
         );
     }
 

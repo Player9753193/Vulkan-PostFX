@@ -9,7 +9,10 @@ import com.ionhex975.vulkanpostfx.client.pack.ZipShaderPackReader;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxNativePackDefinition;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxBackendSelectionResult;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeFullscreenDryRun;
+import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeFullscreenExecutor;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeRuntimeSupport;
+import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeUserPipelineCache;
+import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.framegraph.VpfxNativeFrameGraphPipelineCache;
 import com.ionhex975.vulkanpostfx.client.runtime.posteffect.ZipPostEffectConfig;
 import com.ionhex975.vulkanpostfx.client.runtime.posteffect.ZipPostEffectParser;
 import com.ionhex975.vulkanpostfx.client.runtime.posteffect.ZipShaderReferenceValidationResult;
@@ -29,12 +32,44 @@ public final class ActivePostEffectBridge {
     private ActivePostEffectBridge() {
     }
 
+    /**
+     * NR-3.3: activation-start cleanup, extracted so production and regression tests share
+     * the exact same logic. Everything cleared here is activation-scoped and must never
+     * survive into the next activation:
+     * - the PostFxRuntimeState fallback mirror (HUD/compat only, never a decision input);
+     * - failed external post-effect id and pending native runtime checks;
+     * - cached FAILURE decisions of the pipeline caches (success caches — safe reusable
+     *   compiled resources — are intentionally kept);
+     * - the previous VpfxActiveEffectSession (disposed with its owned targets).
+     * Kept across activations: parsed pack, RuntimeGraph, shader sources, success caches.
+     */
+    public static void beginNewActivation(String reason) {
+        String effective = reason == null || reason.isBlank() ? "unspecified" : reason;
+        PostFxRuntimeState.clearNativeRuntimeFallback("new activation: " + effective);
+        PostFxRuntimeState.clearFailedExternalPostEffectId();
+        PostFxRuntimeState.clearPendingNativeRuntimeChecks();
+        VpfxNativeFrameGraphPipelineCache.clearFailures();
+        VpfxNativeUserPipelineCache.clearFailures();
+        VpfxNativeFullscreenExecutor.clearFailureState();
+        VpfxActiveEffectSessionManager.clear("new activation: " + effective);
+        VulkanPostFX.LOGGER.info(
+                "[{}] activation state cleared for new activation: reason={}",
+                VulkanPostFX.MOD_ID,
+                effective
+        );
+    }
+
     public static void refreshFromActivePack() {
-        // Native fallback is intentionally sticky only within a single active runtime effect.
-        // A pack refresh, pack switch, or re-materialization must start from a clean backend
-        // decision; otherwise a previous pack's native failure can incorrectly force every
-        // later pack through minecraft_postchain until the user restarts the game.
-        PostFxRuntimeState.clearNativeRuntimeFallback("active shader pack refresh started");
+        // Native-first policy:
+        // Every active pack refresh starts from a fresh native attempt. A native failure is only
+        // sticky for the current activation (session), so the same pack can be selected again
+        // later and still try native before falling back to minecraft_postchain.
+        //
+        // Do not cache negative native decisions by pack id. Support checks, prepare checks and
+        // first-frame execution checks must be re-run for each selection/re-materialization because
+        // native capability can change after code fixes, shader edits, resource reloads, or runtime
+        // namespace changes.
+        beginNewActivation("active shader pack refresh started");
 
         ShaderPackContainer activePack = ActiveShaderPackManager.getActivePack();
         if (activePack == null) {
@@ -118,8 +153,40 @@ public final class ActivePostEffectBridge {
                 }
 
                 VpfxBackendSelectionResult backendSelection = selectRuntimeBackend(activePack);
+
+                // 1.16.0: neither backend can express this pack → reject BEFORE any
+                // materialization. No runtime pack is generated, nothing renders, and a
+                // full compatibility report is logged. Not a blacklist: the next
+                // activation re-resolves capabilities from scratch.
+                if (backendSelection.packRejected()) {
+                    activeSource = ActivePostEffectSource.NONE;
+                    RuntimeZipPackState.clear();
+                    VpfxRuntimeTextureRegistry.clear();
+                    PostFxRuntimeState.clearActiveExternalPostEffectId();
+                    PostFxRuntimeState.setActiveEffectKey(PostFxEffectRegistry.DEBUG_INVERT);
+                    PostFxRuntimeState.setActiveRuntimeBackend(new VpfxPostChainBackend());
+                    VulkanPostFX.LOGGER.error(
+                            "[{}] VPFX pack '{}' rejected: no compatible backend. reason={}\n{}",
+                            VulkanPostFX.MOD_ID,
+                            activePack.manifest().name(),
+                            backendSelection.fallbackReason(),
+                            backendSelection.compatibilityReport()
+                    );
+                    return;
+                }
+
                 VpfxRuntimeBackend backend = backendSelection.backend();
                 PostFxRuntimeState.setActiveRuntimeBackend(backend);
+
+                // Materialization guard: a PostChain materialization may only start when
+                // PostChain compatibility was established (belt-and-braces; the selector
+                // never selects an incompatible PostChain backend).
+                if (backend.capabilities().usesPostChain()
+                        && backendSelection.postChainCompatibility() != null
+                        && !backendSelection.postChainCompatibility().compatible()) {
+                    throw new IllegalStateException(
+                            "PostChain materialization refused: " + backendSelection.postChainCompatibility().recommendation());
+                }
 
                 String nativeFallbackStage = backendSelection.fallbackUsed()
                         ? backendSelection.fallbackStage()
@@ -155,19 +222,32 @@ public final class ActivePostEffectBridge {
                         materialized.runtimeTextureManifestPath()
                 );
 
+                boolean prepareFallbackRejected = false;
                 if (activePack.isVpfxNativePack()
                         && activePack.vpfxDefinition() != null
                         && backend.capabilities().nativeRuntime()) {
                     VpfxNativePackDefinition vpfxDef = activePack.vpfxDefinition();
                     try {
-                        VpfxNativeRuntimeSupport.runDryRunCheck(vpfxDef.getManifest(), vpfxDef.getGraph());
+                        if (vpfxDef.hasRuntimeGraph()) {
+                            VpfxNativeRuntimeSupport.runDryRunCheck(vpfxDef.getManifest(), vpfxDef.getRuntimeGraph());
+                        } else {
+                            VpfxNativeRuntimeSupport.runDryRunCheck(vpfxDef.getManifest(), vpfxDef.getGraph());
+                        }
                         VpfxNativeFullscreenDryRun.run(Minecraft.getInstance(), vpfxDef.getManifest(), vpfxDef.getGraph());
                     } catch (Throwable t) {
                         nativeFallbackStage = VpfxBackendSelectionResult.STAGE_PREPARE;
                         nativeFallbackReason = "native backend preparation failed after materialization: "
                                 + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+                        // 1.16.0 fallback capability gate also applies at the PREPARE stage.
+                        if (!backendSelection.fallbackAllowed()) {
+                            nativeFallbackStage = VpfxBackendSelectionResult.STAGE_FALLBACK_COMPATIBILITY;
+                            nativeFallbackReason = "native preparation failed and PostChain fallback rejected: "
+                                    + backendSelection.fallbackRejectionReason();
+                            prepareFallbackRejected = true;
+                        } else {
                         backend = new VpfxPostChainBackend();
                         PostFxRuntimeState.setActiveRuntimeBackend(backend);
+                        }
 
                         VulkanPostFX.LOGGER.warn(
                                 "[{}] VPFX native backend preparation failed after runtime namespace activation. Falling back to minecraft_postchain without marking the pack failed: pack='{}', runtimeNamespace={}, stage={}, reason={}",
@@ -190,6 +270,34 @@ public final class ActivePostEffectBridge {
                             nativeFallbackReason
                     );
                 }
+                if (prepareFallbackRejected) {
+                    // Must run after setActiveExternalPostEffectId (which clears the marker):
+                    // the effect stays disabled for this activation, vanilla rendering is used.
+                    PostFxRuntimeState.setFailedExternalPostEffectId(materialized.externalPostEffectId());
+                    VulkanPostFX.LOGGER.error(
+                            "[{}] VPFX native preparation failed and PostChain fallback was REJECTED by the capability gate; "
+                                    + "pack '{}' is disabled for this activation.\n{}",
+                            VulkanPostFX.MOD_ID,
+                            activePack.manifest().name(),
+                            backendSelection.compatibilityReport()
+                    );
+                }
+
+                VpfxActiveEffectSessionManager.setActiveSession(
+                        VpfxActiveEffectSession.create(
+                                activePack.manifest().id(),
+                                activePack.manifest().name(),
+                                materialized.externalPostEffectId(),
+                                materialized.runtimeNamespace(),
+                                activePack.isVpfxNativePack() && activePack.vpfxDefinition() != null
+                                        ? activePack.vpfxDefinition().getRuntimeGraph()
+                                        : null,
+                                backend,
+                                backendSelection,
+                                nativeFallbackStage,
+                                nativeFallbackReason
+                        )
+                );
 
                 activeSource = new ActivePostEffectSource(
                         "zip",
@@ -250,6 +358,13 @@ public final class ActivePostEffectBridge {
     private static VpfxBackendSelectionResult selectRuntimeBackend(ShaderPackContainer activePack) {
         if (activePack != null && activePack.isVpfxNativePack() && activePack.vpfxDefinition() != null) {
             VpfxNativePackDefinition vpfxDef = activePack.vpfxDefinition();
+            if (vpfxDef.hasRuntimeGraph()) {
+                return VpfxNativeRuntimeSupport.selectBackendResult(
+                        vpfxDef.getManifest(),
+                        vpfxDef.getRuntimeGraph()
+                );
+            }
+
             return VpfxNativeRuntimeSupport.selectBackendResult(
                     vpfxDef.getManifest(),
                     vpfxDef.getGraph()
