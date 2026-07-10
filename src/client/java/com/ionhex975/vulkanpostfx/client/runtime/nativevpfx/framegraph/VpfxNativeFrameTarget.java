@@ -4,7 +4,11 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.textures.GpuTextureView;
 
 /**
- * Native framegraph target wrapper.
+ * Non-owning per-frame native framegraph target wrapper.
+ *
+ * GPU ownership always lives elsewhere (VpfxNativeTargetResourceSession, or Minecraft/other
+ * VPFX modules for borrowed externals); this wrapper only ever holds a reference for the
+ * duration of one frame and never destroys GPU resources itself.
  *
  * A target can be:
  * - output-capable color target, for example minecraft:main or a VPFX transient target;
@@ -13,24 +17,17 @@ import com.mojang.blaze3d.textures.GpuTextureView;
 public final class VpfxNativeFrameTarget {
     private final String id;
     private final RenderTarget renderTarget;
-    private final boolean owned;
     private final boolean outputCapable;
     private final GpuTextureView sampledViewOverride;
-
-    public VpfxNativeFrameTarget(String id, RenderTarget renderTarget, boolean owned) {
-        this(id, renderTarget, owned, true, null);
-    }
 
     public VpfxNativeFrameTarget(
             String id,
             RenderTarget renderTarget,
-            boolean owned,
             boolean outputCapable,
             GpuTextureView sampledViewOverride
     ) {
         this.id = id != null ? id : "unknown";
         this.renderTarget = renderTarget;
-        this.owned = owned;
         this.outputCapable = outputCapable;
         this.sampledViewOverride = sampledViewOverride;
     }
@@ -41,10 +38,6 @@ public final class VpfxNativeFrameTarget {
 
     public RenderTarget renderTarget() {
         return renderTarget;
-    }
-
-    public boolean owned() {
-        return owned;
     }
 
     public boolean outputCapable() {
@@ -72,16 +65,5 @@ public final class VpfxNativeFrameTarget {
 
     public GpuTextureView depthView() {
         return renderTarget == null ? null : renderTarget.getDepthTextureView();
-    }
-
-    public void destroyIfOwned() {
-        if (!owned || renderTarget == null) {
-            return;
-        }
-
-        try {
-            renderTarget.destroyBuffers();
-        } catch (Exception ignored) {
-        }
     }
 }

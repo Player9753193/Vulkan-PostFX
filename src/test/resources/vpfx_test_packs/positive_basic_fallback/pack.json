@@ -1,0 +1,17 @@
+{
+  "format_version": 1,
+  "pack_id": "cap_basic_fallback",
+  "name": "VPFX Capability Fixture cap_basic_fallback",
+  "version": "1.0.0",
+  "author": "VPFX Test Suite",
+  "entry_post_effect": "post_effect/main.json",
+  "capabilities": {
+    "scene_color": true,
+    "scene_depth": false,
+    "shadow_depth": false,
+    "custom_targets": true,
+    "compute": false
+  },
+  "backend": { "preferred": "native", "fallback": "postchain" },
+  "features": { "required": [], "optional": [] }
+}

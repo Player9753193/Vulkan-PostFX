@@ -1,0 +1,22 @@
+{
+  "targets": {},
+  "passes": [
+    {
+      "id": "final_composite",
+      "debug_label": "Uniform binding composite",
+      "vertex_shader": "positive_uniform_binding:composite/final",
+      "fragment_shader": "positive_uniform_binding:composite/final",
+      "inputs": [
+        {
+          "sampler_name": "In",
+          "target": "minecraft:main"
+        }
+      ],
+      "uniform_bindings": {
+        "Intensity": "$param:intensity",
+        "Time": "$builtin:time"
+      },
+      "output": "minecraft:main"
+    }
+  ]
+}

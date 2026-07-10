@@ -7,10 +7,13 @@ import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPackManifest;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPassDefinition;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPassInput;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxTargetDefinition;
+import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxRuntimeGraph;
+import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxRuntimePassNode;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSession;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSessionManager;
 import com.ionhex975.vulkanpostfx.client.runtime.vpfx.VpfxPostChainBackend;
 import com.ionhex975.vulkanpostfx.client.runtime.texture.dynamic.VpfxRuntimeTextureBus;
 import com.ionhex975.vulkanpostfx.client.runtime.vpfx.VpfxRuntimeBackend;
-import com.ionhex975.vulkanpostfx.client.state.PostFxRuntimeState;
 
 public final class VpfxNativeRuntimeSupport {
 
@@ -79,9 +82,154 @@ public final class VpfxNativeRuntimeSupport {
         return selectBackendResult(manifest, graph).backend();
     }
 
+    public static VpfxRuntimeBackend selectBackend(VpfxPackManifest manifest, VpfxRuntimeGraph runtimeGraph) {
+        return selectBackendResult(manifest, runtimeGraph).backend();
+    }
+
+    /**
+     * 1.16.0 capability-aware backend selection state machine.
+     *
+     * resolveRequirements → evaluate native compatibility (capability profile + structural
+     * graph check) → evaluate PostChain compatibility → apply manifest backend policy →
+     * produce a selection result carrying the full capability picture. Selection is
+     * stateless per activation; a previous native failure never influences it.
+     */
+    public static VpfxBackendSelectionResult selectBackendResult(VpfxPackManifest manifest, VpfxRuntimeGraph runtimeGraph) {
+        logFlagVisibilityOnce();
+
+        String packId = manifest == null ? "unknown" : manifest.getPackId();
+        boolean nativeRequested = isNativeRuntimeRequested();
+        boolean force = Boolean.getBoolean(SYSTEM_PROPERTY_FORCE);
+
+        com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxCapabilityRequirements requirements =
+                com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxPackCapabilityResolver
+                        .resolve(manifest, runtimeGraph);
+        var nativeProfile = com.ionhex975.vulkanpostfx.client.pack.vpfx.capability
+                .VpfxBackendCapabilityProfile.nativeProfile();
+        var postChainProfile = com.ionhex975.vulkanpostfx.client.pack.vpfx.capability
+                .VpfxBackendCapabilityProfile.postChainProfile();
+        var environment = com.ionhex975.vulkanpostfx.client.pack.vpfx.capability
+                .VpfxBackendCapabilityProfile.OPTIMISTIC;
+
+        com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxBackendCompatibilityResult nativeCompat =
+                nativeProfile.evaluate(requirements, environment);
+        // The structural RuntimeGraph support check stays part of native compatibility.
+        VpfxNativeRuntimeSupportResult structural = check(runtimeGraph, manifest);
+        if (!structural.isSupported() && nativeCompat.compatible()) {
+            nativeCompat = com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxBackendCompatibilityResult
+                    .builder(nativeProfile.backendId())
+                    .requiredCapabilities(requirements.required())
+                    .supportedCapabilities(nativeCompat.supportedCapabilities())
+                    .conditionalFailure(
+                            com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxCapability.NATIVE_FRAMEGRAPH,
+                            structural.reason())
+                    .build();
+        }
+        com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxBackendCompatibilityResult postCompat =
+                postChainProfile.evaluate(requirements, environment);
+
+        var policy = manifest == null
+                ? com.ionhex975.vulkanpostfx.client.pack.vpfx.capability.VpfxBackendPolicy.DEFAULT
+                : manifest.getBackendPolicy();
+
+        boolean nativeUsable = nativeRequested && nativeCompat.compatible();
+        boolean postChainUsable = postCompat.compatible();
+        boolean fallbackAllowed = policy.fallbackAllowsPostChain() && postChainUsable;
+        String fallbackRejection = !policy.fallbackAllowsPostChain()
+                ? "backend.fallback=" + policy.fallback().jsonName() + " forbids the PostChain fallback"
+                : (!postChainUsable ? postCompat.recommendation() : null);
+
+        VpfxBackendSelectionResult selection;
+        switch (policy.preferred()) {
+            case POSTCHAIN -> {
+                if (postChainUsable) {
+                    selection = VpfxBackendSelectionResult.capabilityAware(
+                            new VpfxPostChainBackend(), false, nativeCompat.compatible(), false,
+                            VpfxBackendSelectionResult.STAGE_NONE,
+                            "backend.preferred=postchain",
+                            requirements, nativeCompat, postCompat,
+                            false, "postchain selected by preference; no further fallback");
+                } else if (policy.fallback() == com.ionhex975.vulkanpostfx.client.pack.vpfx.capability
+                        .VpfxBackendPolicy.Fallback.AUTO && nativeUsable) {
+                    selection = VpfxBackendSelectionResult.capabilityAware(
+                            new VpfxNativeRuntimeBackend(false), true, true, true,
+                            VpfxBackendSelectionResult.STAGE_BACKEND_COMPATIBILITY,
+                            "preferred postchain incompatible (" + postCompat.recommendation()
+                                    + "); fallback=auto selected native",
+                            requirements, nativeCompat, postCompat,
+                            false, "postchain already incompatible");
+                } else {
+                    selection = VpfxBackendSelectionResult.packRejected(
+                            new VpfxPostChainBackend(),
+                            "preferred postchain incompatible and no usable fallback: " + postCompat.recommendation(),
+                            requirements, nativeCompat, postCompat);
+                }
+            }
+            case NATIVE, AUTO -> {
+                if (nativeUsable || (force && nativeRequested)) {
+                    boolean forced = !nativeUsable;
+                    selection = VpfxBackendSelectionResult.capabilityAware(
+                            new VpfxNativeRuntimeBackend(forced), true, nativeCompat.compatible(), false,
+                            VpfxBackendSelectionResult.STAGE_NONE,
+                            forced ? "force flag selected native despite: " + nativeCompat.recommendation() : "none",
+                            requirements, nativeCompat, postCompat,
+                            fallbackAllowed, fallbackRejection);
+                } else if (postChainUsable && policy.fallbackAllowsPostChain()) {
+                    // Compatibility selection, NOT a native runtime failure.
+                    String reason = nativeRequested
+                            ? "native incompatible for this activation: " + nativeCompat.recommendation()
+                            : "native runtime priority disabled by property";
+                    selection = VpfxBackendSelectionResult.capabilityAware(
+                            new VpfxPostChainBackend(), nativeRequested, false, true,
+                            nativeRequested
+                                    ? VpfxBackendSelectionResult.STAGE_BACKEND_COMPATIBILITY
+                                    : VpfxBackendSelectionResult.STAGE_NATIVE_DISABLED,
+                            reason,
+                            requirements, nativeCompat, postCompat,
+                            false, "already running on the PostChain fallback");
+                } else {
+                    selection = VpfxBackendSelectionResult.packRejected(
+                            new VpfxPostChainBackend(),
+                            "no compatible backend: native=" + nativeCompat.recommendation()
+                                    + "; postchain=" + postCompat.recommendation()
+                                    + (policy.fallbackAllowsPostChain() ? "" : "; fallback=" + policy.fallback().jsonName()),
+                            requirements, nativeCompat, postCompat);
+                }
+            }
+            default -> throw new IllegalStateException("unhandled backend preference: " + policy.preferred());
+        }
+
+        VulkanPostFX.LOGGER.info(
+                "[{}] VPFX 1.16 backend selection for pack '{}': backend={}, preferred={}, fallback={}, "
+                        + "nativeCompatible={}, postChainCompatible={}, fallbackAllowed={}, packRejected={}, required={}",
+                VulkanPostFX.MOD_ID,
+                packId,
+                selection.backend() == null ? "none" : selection.backend().id(),
+                policy.preferred().jsonName(),
+                policy.fallback().jsonName(),
+                nativeCompat.compatible(),
+                postCompat.compatible(),
+                selection.fallbackAllowed(),
+                selection.packRejected(),
+                requirements.required().size()
+        );
+        if (selection.packRejected() || !selection.fallbackAllowed()) {
+            VulkanPostFX.LOGGER.warn(
+                    "[{}] VPFX 1.16 compatibility report for pack '{}':\n{}",
+                    VulkanPostFX.MOD_ID,
+                    packId,
+                    selection.compatibilityReport()
+            );
+        }
+        return selection;
+    }
+
     public static VpfxBackendSelectionResult selectBackendResult(VpfxPackManifest manifest, VpfxGraphDefinition graph) {
         logFlagVisibilityOnce();
 
+        // Native-first selection is intentionally stateless with respect to pack id.
+        // A previous native failure must not blacklist this pack. Each call re-checks support and
+        // returns either a native backend or a PostChain fallback for this activation only.
         String packId = manifest == null ? "unknown" : manifest.getPackId();
         boolean nativeRequested = isNativeRuntimeRequested();
         if (!nativeRequested) {
@@ -133,6 +281,107 @@ public final class VpfxNativeRuntimeSupport {
                 VpfxBackendSelectionResult.STAGE_SUPPORT_CHECK,
                 fallbackReason
         );
+    }
+
+    public static VpfxNativeRuntimeSupportResult check(VpfxRuntimeGraph graph, VpfxPackManifest manifest) {
+        if (graph == null) {
+            return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: null runtime graph");
+        }
+
+        if (graph.passes().isEmpty()) {
+            return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: runtime graph has no passes");
+        }
+
+        boolean writesMain = false;
+        for (VpfxRuntimePassNode pass : graph.passes()) {
+            if (pass.vertexShader() == null || pass.vertexShader().isBlank()
+                    || pass.fragmentShader() == null || pass.fragmentShader().isBlank()) {
+                return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: pass has blank shader reference");
+            }
+
+            if (pass.inputs().isEmpty() && pass.inputTargets().isEmpty() && pass.inputTextures().isEmpty()) {
+                return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: pass has no inputs");
+            }
+
+            java.util.List<VpfxPassInput> inputs = !pass.inputs().isEmpty()
+                    ? pass.inputs()
+                    : rebuildInputsForRuntimeCheck(pass);
+
+            for (VpfxPassInput input : inputs) {
+                if (input.isTextureInput()) {
+                    if (input.isUseDepthBuffer()) {
+                        return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: texture input does not support use_depth_buffer=true");
+                    }
+
+                    String texture = input.getTexture();
+                    if (texture == null || texture.isBlank()) {
+                        return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: blank texture input");
+                    }
+                    if ((manifest == null || !manifest.getTextures().containsKey(texture))
+                            && !VpfxRuntimeTextureBus.isRuntimeBusTexture(texture)) {
+                        return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: undeclared texture input: " + texture);
+                    }
+                    continue;
+                }
+
+                String target = input.getTarget();
+                if (target == null || target.isBlank()) {
+                    return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: blank input target");
+                }
+
+                if (target.startsWith("history:")) {
+                    if (input.isUseDepthBuffer()) {
+                        return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: history input does not support use_depth_buffer=true: " + target);
+                    }
+
+                    String baseTargetId = target.substring("history:".length());
+                    VpfxTargetDefinition definition = graph.targets().get(baseTargetId);
+                    if (definition == null) {
+                        return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: history input refers to undeclared target: " + baseTargetId);
+                    }
+                    if (!definition.isHistory()) {
+                        return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: history input requires target history=true or ping_pong=true: " + baseTargetId);
+                    }
+                }
+
+                if (target.contains("shadow") && !isShadowDepthTarget(target)) {
+                    return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: unknown shadow input target: " + target);
+                }
+
+                if (target.contains("depth") && !isSceneDepthTarget(target) && !isShadowDepthTarget(target)) {
+                    return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: unknown depth input target: " + target);
+                }
+
+                if (!isBuiltInReadableTarget(target)
+                        && !graph.targets().containsKey(target)
+                        && !target.startsWith("history:")) {
+                    return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: input target is not declared: " + target);
+                }
+
+                if (input.isUseDepthBuffer()) {
+                    String depthValidationError = validateDepthInputTarget(target, graph.targets());
+                    if (depthValidationError != null) {
+                        return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: " + depthValidationError);
+                    }
+                }
+            }
+
+            String output = pass.outputTarget();
+            if (output == null || output.isBlank()) {
+                return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: pass has blank output");
+            }
+            if ("minecraft:main".equals(output)) {
+                writesMain = true;
+            } else if (!graph.targets().containsKey(output)) {
+                return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: output target is not declared: " + output);
+            }
+        }
+
+        if (!writesMain) {
+            return VpfxNativeRuntimeSupportResult.unsupported("native framegraph unsupported: graph does not write to minecraft:main");
+        }
+
+        return VpfxNativeRuntimeSupportResult.supported();
     }
 
     public static VpfxNativeRuntimeSupportResult check(VpfxGraphDefinition graph, VpfxPackManifest manifest) {
@@ -235,6 +484,42 @@ public final class VpfxNativeRuntimeSupport {
     }
 
 
+    private static java.util.List<VpfxPassInput> rebuildInputsForRuntimeCheck(VpfxRuntimePassNode pass) {
+        java.util.List<VpfxPassInput> inputs = new java.util.ArrayList<>();
+        for (String target : pass.inputTargets()) {
+            inputs.add(new VpfxPassInput(null, target, null, false));
+        }
+        for (String texture : pass.inputTextures()) {
+            inputs.add(new VpfxPassInput(null, null, texture, false));
+        }
+        return inputs;
+    }
+
+    private static boolean isBuiltInReadableTarget(String target) {
+        return "minecraft:main".equals(target)
+                || "minecraft:scene_color".equals(target)
+                || isSceneDepthTarget(target)
+                || isShadowDepthTarget(target);
+    }
+
+    private static String validateDepthInputTarget(String target, java.util.Map<String, VpfxTargetDefinition> targets) {
+        if ("minecraft:main".equals(target)
+                || "minecraft:scene_color".equals(target)
+                || isSceneDepthTarget(target)
+                || isShadowDepthTarget(target)) {
+            return null;
+        }
+
+        VpfxTargetDefinition targetDefinition = targets.get(target);
+        if (targetDefinition == null) {
+            return "use_depth_buffer=true target is not declared: " + target;
+        }
+        if (!targetDefinition.isUseDepth()) {
+            return "use_depth_buffer=true but target is not declared with use_depth=true: " + target;
+        }
+        return null;
+    }
+
     private static String validateDepthInputTarget(String target, VpfxGraphDefinition graph) {
         if ("minecraft:main".equals(target)
                 || "minecraft:scene_color".equals(target)
@@ -297,22 +582,36 @@ public final class VpfxNativeRuntimeSupport {
         return Boolean.getBoolean(SYSTEM_PROPERTY_EXECUTE);
     }
 
-    public static boolean isExecuteEnabled() {
-        if (PostFxRuntimeState.isNativeRuntimeFallbackActive()) {
-            var currentExternalId = PostFxRuntimeState.getActiveExternalPostEffectId();
-            if (PostFxRuntimeState.isNativeRuntimeFallbackStaleFor(currentExternalId)) {
-                PostFxRuntimeState.clearStaleNativeRuntimeFallbackFor(
-                        currentExternalId,
-                        "native execute gate saw fallback for a previous external effect"
-                );
-            } else if (PostFxRuntimeState.isNativeRuntimeFallbackFor(currentExternalId)
-                    && PostFxRuntimeState.activeRuntimeBackendUsesPostChain()) {
-                return false;
-            }
+    /**
+     * Activation-scoped native execution gate (NR-3.3 regression fix).
+     *
+     * The ONLY veto sources are the given session's own state and the JVM flags. The
+     * PostFxRuntimeState fallback mirror is deliberately NOT consulted: it is a HUD /
+     * compatibility mirror, and reading it here previously let a previous activation's
+     * failure leak into the next activation of the same pack (permanent PostChain lock).
+     */
+    public static boolean isExecutionAllowedForSession(VpfxActiveEffectSession session) {
+        if (session == null || !session.active()) {
+            return false;
         }
-
-        if (PostFxRuntimeState.isActiveNativeRuntimeBackend()) {
+        if (session.nativeFallbackActive()) {
+            // This activation already failed natively; per-session fallback, no per-frame retry.
+            return false;
+        }
+        VpfxRuntimeBackend backend = session.activeBackend();
+        if (backend != null && backend.capabilities() != null && backend.capabilities().nativeRuntime()) {
             return true;
+        }
+        return isNativeRuntimeRequested() && Boolean.getBoolean(SYSTEM_PROPERTY_EXECUTE);
+    }
+
+    public static boolean isExecuteEnabled() {
+        // Source of truth is the current activation's session, never the PostFxRuntimeState
+        // mirror (see isExecutionAllowedForSession). Without an active session (activation
+        // in progress, diagnostics), fall back to pure flag logic.
+        VpfxActiveEffectSession session = VpfxActiveEffectSessionManager.getActiveSession();
+        if (session != null && session.active()) {
+            return isExecutionAllowedForSession(session);
         }
 
         boolean nativeRuntimeEnabled = isNativeRuntimeRequested();
@@ -335,6 +634,38 @@ public final class VpfxNativeRuntimeSupport {
         }
 
         return true;
+    }
+
+    public static void runDryRunCheck(VpfxPackManifest manifest, VpfxRuntimeGraph runtimeGraph) {
+        logFlagVisibilityOnce();
+
+        if (!isNativeRuntimeRequested() || !VpfxDiagnosticsConfig.legacyNativeDiagnosticsEnabled()) {
+            return;
+        }
+
+        VulkanPostFX.LOGGER.info(
+                "[{}] VPFX Native Runtime NR-2.5: legacy dry-run/support diagnostics enabled for RuntimeGraph",
+                VulkanPostFX.MOD_ID
+        );
+
+        VpfxNativeRuntimeSupportResult result = check(runtimeGraph, manifest);
+
+        if (result.isSupported()) {
+            VulkanPostFX.LOGGER.info(
+                    "[{}] VPFX Native Runtime NR-2.5: pack '{}' (id={}) RuntimeGraph is COMPATIBLE with native framegraph backend.",
+                    VulkanPostFX.MOD_ID,
+                    manifest == null ? "unknown" : manifest.getName(),
+                    manifest == null ? "unknown" : manifest.getPackId()
+            );
+        } else {
+            VulkanPostFX.LOGGER.info(
+                    "[{}] VPFX Native Runtime NR-2.5: pack '{}' (id={}) RuntimeGraph is NOT compatible with native framegraph backend: {}.",
+                    VulkanPostFX.MOD_ID,
+                    manifest == null ? "unknown" : manifest.getName(),
+                    manifest == null ? "unknown" : manifest.getPackId(),
+                    result.reason()
+            );
+        }
     }
 
     public static void runDryRunCheck(VpfxPackManifest manifest, VpfxGraphDefinition graph) {

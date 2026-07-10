@@ -1,6 +1,7 @@
 package com.ionhex975.vulkanpostfx.client.mixin;
 
 import com.ionhex975.vulkanpostfx.client.shader.uniform.VpfxBuiltinUniformBuffer;
+import com.ionhex975.vulkanpostfx.client.params.VpfxParameterUniformBuffer;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
@@ -44,10 +45,13 @@ public abstract class PostPassBuiltinUniformMixin {
             CallbackInfo ci
     ) {
         GpuBuffer buffer = this.customUniforms.get(VpfxBuiltinUniformBuffer.BLOCK_NAME);
-        if (buffer == null || buffer.isClosed()) {
-            return;
+        if (buffer != null && !buffer.isClosed()) {
+            VpfxBuiltinUniformBuffer.writeToExisting(buffer);
         }
 
-        VpfxBuiltinUniformBuffer.writeToExisting(buffer);
+        GpuBuffer parameterBuffer = this.customUniforms.get(VpfxParameterUniformBuffer.BLOCK_NAME);
+        if (parameterBuffer != null && !parameterBuffer.isClosed()) {
+            VpfxParameterUniformBuffer.writeToExisting(parameterBuffer);
+        }
     }
 }

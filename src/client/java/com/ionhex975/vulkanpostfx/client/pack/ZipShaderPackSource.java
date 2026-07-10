@@ -3,7 +3,7 @@ package com.ionhex975.vulkanpostfx.client.pack;
 import com.ionhex975.vulkanpostfx.VulkanPostFX;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxNativePackDefinition;
 import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxNativeZipPackLoader;
-import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPackLoadException;
+import com.ionhex975.vulkanpostfx.client.pack.vpfx.VpfxPackLoadResult;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -160,8 +160,8 @@ public final class ZipShaderPackSource implements ShaderPackSource {
 
     private ShaderPackContainer createContainerFromZip(Path zipPath, List<ShaderPackScanIssue> issues) {
         try {
-            VpfxNativePackDefinition vpfxPack = vpfxLoader.tryLoad(zipPath);
-            if (vpfxPack == null) {
+            VpfxPackLoadResult loadResult = vpfxLoader.loadDetailed(zipPath);
+            if (loadResult.notVpfx()) {
                 VulkanPostFX.LOGGER.warn(
                         "[{}] Invalid VPFX zip candidate '{}': missing pack.json at zip root",
                         VulkanPostFX.MOD_ID,
@@ -178,6 +178,28 @@ public final class ZipShaderPackSource implements ShaderPackSource {
                 return null;
             }
 
+            if (loadResult.failed()) {
+                VulkanPostFX.LOGGER.error(
+                        "[{}] Failed to load VPFX native pack from '{}': stage={} [{}][{}] {}",
+                        VulkanPostFX.MOD_ID,
+                        zipPath.getFileName(),
+                        loadResult.failureStage(),
+                        loadResult.code(),
+                        loadResult.path(),
+                        loadResult.message()
+                );
+                issues.add(ShaderPackScanIssue.fatal(
+                        SOURCE_ID,
+                        zipPath,
+                        displayName(zipPath),
+                        normalizeLoadErrorCode(loadResult.code()),
+                        loadResult.path(),
+                        "[" + loadResult.failureStage() + "] " + loadResult.message()
+                ));
+                return null;
+            }
+
+            VpfxNativePackDefinition vpfxPack = loadResult.definition();
             ShaderPackResourceIndex resourceIndex = buildResourceIndex(zipPath);
 
             // 这里先做“适配壳”：
@@ -193,7 +215,7 @@ public final class ZipShaderPackSource implements ShaderPackSource {
             );
 
             VulkanPostFX.LOGGER.info(
-                    "[{}] VPFX native pack parsed from zip '{}': id='{}', name='{}', formatVersion={}, entryPostEffect={}, targets={}, passes={}, resourceCount={}",
+                    "[{}] VPFX native pack parsed from zip '{}': id='{}', name='{}', formatVersion={}, entryPostEffect={}, targets={}, passes={}, runtimeGraph={}, resourceCount={}",
                     VulkanPostFX.MOD_ID,
                     zipPath.getFileName(),
                     vpfxPack.getManifest().getPackId(),
@@ -202,6 +224,7 @@ public final class ZipShaderPackSource implements ShaderPackSource {
                     vpfxPack.getManifest().getEntryPostEffect(),
                     vpfxPack.getGraph().getTargets().size(),
                     vpfxPack.getGraph().getPasses().size(),
+                    vpfxPack.hasRuntimeGraph() ? vpfxPack.getRuntimeGraph().describe() : "unavailable",
                     resourceIndex.size()
             );
 
@@ -212,24 +235,6 @@ public final class ZipShaderPackSource implements ShaderPackSource {
                     resourceIndex,
                     vpfxPack
             );
-        } catch (VpfxPackLoadException e) {
-            VulkanPostFX.LOGGER.error(
-                    "[{}] Failed to load VPFX native pack from '{}': [{}][{}] {}",
-                    VulkanPostFX.MOD_ID,
-                    zipPath.getFileName(),
-                    e.getCode(),
-                    e.getPath(),
-                    e.getMessage()
-            );
-            issues.add(ShaderPackScanIssue.fatal(
-                    SOURCE_ID,
-                    zipPath,
-                    displayName(zipPath),
-                    normalizeLoadErrorCode(e.getCode()),
-                    e.getPath(),
-                    e.getMessage()
-            ));
-            return null;
         } catch (Exception e) {
             VulkanPostFX.LOGGER.error(
                     "[{}] Failed to parse zip shader pack: {}",

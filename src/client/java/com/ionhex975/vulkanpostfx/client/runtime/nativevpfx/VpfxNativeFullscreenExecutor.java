@@ -375,4 +375,12 @@ public final class VpfxNativeFullscreenExecutor {
 		firstDrawLogged = false;
 		firstDiagnosticSummaryLogged = false;
 	}
+
+	/**
+	 * NR-3.3: clears only the failure decision so a new activation retries builtin
+	 * pipeline creation; the successfully created pipeline (if any) stays cached.
+	 */
+	public static void clearFailureState() {
+		pipelineCreationFailed = false;
+	}
 }

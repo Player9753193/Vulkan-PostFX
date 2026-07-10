@@ -180,5 +180,21 @@
   "vulkanpostfx.hud.scene_depth": "Глубина сцены: %s",
   "vulkanpostfx.hud.shadow_depth": "Глубина теней: %s",
   "vulkanpostfx.hud.colored_lights": "Цветные источники света: %s",
-  "vulkanpostfx.hud.colored_light_volume": "Цветовой объём: %s"
+  "vulkanpostfx.hud.colored_light_volume": "Цветовой объём: %s",
+  "category.vulkanpostfx.parameters": "Параметры",
+  "screen.vulkanpostfx.shaderpacks.tabs.parameters.tooltip": "Параметры шейдера, заданные активным паком VPFX.",
+  "screen.vulkanpostfx.shaderpacks.parameters.none_title": "Нет настраиваемых параметров",
+  "screen.vulkanpostfx.shaderpacks.parameters.none_description": "Этот пак не задаёт настраиваемые параметры.",
+  "screen.vulkanpostfx.shaderpacks.parameters.no_active_pack": "Активный пак VPFX не выбран.",
+  "screen.vulkanpostfx.shaderpacks.parameters.click_cycle": "Нажмите, чтобы изменить параметр.",
+  "screen.vulkanpostfx.shaderpacks.action.reset_parameters": "Сбросить параметры",
+  "screen.vulkanpostfx.shaderpacks.tooltip.reset_parameters": "Сбросить параметры активного пака.",
+  "screen.vulkanpostfx.shaderpacks.status.parameter_updated": "Параметр обновлён: %s",
+  "screen.vulkanpostfx.shaderpacks.status.parameters_reset": "Параметры сброшены.",
+  "screen.vulkanpostfx.shaderpacks.parameters.drag_slider": "Drag the slider to adjust this value. Changes apply immediately and save when you release the mouse.",
+  "screen.vulkanpostfx.shaderpacks.parameters.drag_rgb": "Drag the R/G/B sliders to adjust this color. Changes apply immediately and save when you release the mouse.",
+  "screen.vulkanpostfx.shaderpacks.parameters.click_toggle": "Click to toggle this parameter.",
+  "screen.vulkanpostfx.shaderpacks.parameters.default_value": "Default: %s",
+  "screen.vulkanpostfx.shaderpacks.parameters.range_float": "Range: %s – %s",
+  "screen.vulkanpostfx.shaderpacks.parameters.range_int": "Range: %s – %s"
 }

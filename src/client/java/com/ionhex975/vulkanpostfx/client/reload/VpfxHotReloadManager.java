@@ -5,12 +5,12 @@ import com.ionhex975.vulkanpostfx.client.config.ActiveShaderPackConfig;
 import com.ionhex975.vulkanpostfx.client.pack.ActiveShaderPackManager;
 import com.ionhex975.vulkanpostfx.client.pack.ShaderPackContainer;
 import com.ionhex975.vulkanpostfx.client.runtime.ActivePostEffectBridge;
+import com.ionhex975.vulkanpostfx.client.runtime.VpfxActiveEffectSessionManager;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeFullscreenExecutor;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeUserPipelineCache;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeUserShaderDryRun;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.VpfxNativeTransientTargetDryRun;
 import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.framegraph.VpfxNativeFrameGraphPipelineCache;
-import com.ionhex975.vulkanpostfx.client.runtime.nativevpfx.framegraph.VpfxNativeHistoryTargetStore;
 import com.ionhex975.vulkanpostfx.client.runtime.zip.RuntimeZipPackLocator;
 import com.ionhex975.vulkanpostfx.client.runtime.zip.RuntimeZipPackState;
 import com.ionhex975.vulkanpostfx.client.state.PostFxRuntimeState;
@@ -250,6 +250,14 @@ public final class VpfxHotReloadManager {
                     }
 
                     RuntimeZipPackState.markMinecraftResourceReloadCompleted();
+                    // NR-3.4: an actual Minecraft resource reload just completed, so shader
+                    // source content may genuinely have changed on disk — this is the one
+                    // point a full pipeline cache clear (success AND failure) is justified,
+                    // unlike the unconditional clear this method used to do on every pack
+                    // switch (see prepareActivePackBeforeMinecraftResourceReload above).
+                    VpfxNativeUserPipelineCache.clear();
+                    VpfxNativeFrameGraphPipelineCache.clear();
+                    VpfxNativeFullscreenExecutor.invalidatePipeline();
                     PostFxRuntimeState.clearFailedExternalPostEffectId();
                     applyPostReloadEnableState(effectiveEnableAfterReload);
 
@@ -287,10 +295,21 @@ public final class VpfxHotReloadManager {
     public static void prepareActivePackBeforeMinecraftResourceReload(String reason) {
         ActiveShaderPackManager.bootstrap();
 
-        VpfxNativeUserPipelineCache.clear();
-        VpfxNativeFrameGraphPipelineCache.clear();
-        VpfxNativeHistoryTargetStore.clearAll();
-        VpfxNativeFullscreenExecutor.invalidatePipeline();
+        // NR-3.4: this method runs on EVERY pack-switch/safe-load attempt, most of which
+        // never trigger an actual Minecraft resource reload (see the soft-activation path a
+        // few lines below in hotReloadCurrentPack, which returns before reloadResourcePacks()
+        // is ever called). Only clear FAILURE decisions here — a pipeline compiled for pack A
+        // must still be reusable if the user switches to B and back to A without any shader
+        // content actually changing. A full clear only happens once an actual Minecraft
+        // resource reload completes (see the reloadResourcePacks() completion callback
+        // below), because that is the only point shader source on disk may have changed.
+        VpfxNativeUserPipelineCache.clearFailures();
+        VpfxNativeFrameGraphPipelineCache.clearFailures();
+        VpfxNativeFullscreenExecutor.clearFailureState();
+        // NR-3.2: persistent/history targets are session-owned now; release goes through
+        // the active session instead of a global store, so it can never touch targets
+        // belonging to a different (newer) session.
+        VpfxActiveEffectSessionManager.releaseActiveSessionTargetResources("safe-load preparation");
 
         PostFxRuntimeState.clearPendingNativeRuntimeChecks();
         PostFxRuntimeState.clearFailedExternalPostEffectId();

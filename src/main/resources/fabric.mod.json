@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"id": "vulkanpostfx",
-	"version": "1.15.7+mc26.3-snapshot1-2026-06-25",
+	"version": "1.15.11+mc26.2-2026-07-10",
 	"name": "Vulkan PostFX",
-	"description": "Vulkan backend post-processing proof of concept for Minecraft 26.2 and 26.2 snapshots. Includes VPFX shader pack menu and hot reload workflow.",
+	"description": "Vulkan backend post-processing proof of concept for Minecraft 26.2 and 26.2 snapshots. Includes VPFX shader pack menu, diagnostics, runtime texture bus, and experimental colored-light volume workflow.",
 	"authors": [
 		"IonHex975"
 	],
@@ -32,7 +32,7 @@
 	],
 	"depends": {
 		"fabricloader": ">=0.18.6",
-		"minecraft": "~26.3-",
+		"minecraft": "~26.2-",
 		"java": ">=25",
 		"fabric-api": "*"
 	}

@@ -70,6 +70,12 @@ public final class VpfxGraphParser {
                     entryPath,
                     "Failed to read graph JSON: " + e.getMessage()
             );
+        } catch (RuntimeException e) {
+            throw new VpfxGraphParseException(
+                    "G003",
+                    entryPath,
+                    "Failed to parse graph JSON: " + e.getMessage()
+            );
         }
     }
 
@@ -154,11 +160,94 @@ public final class VpfxGraphParser {
             String output = getRequiredString(passObject, "output", basePath + ".output");
 
             List<VpfxPassInput> inputs = parseInputs(inputsArray, basePath + ".inputs");
+            Map<String, VpfxUniformBinding> uniformBindings = parseUniformBindings(passObject, basePath);
 
-            result.add(new VpfxPassDefinition(id, debugLabel, vertexShader, fragmentShader, inputs, output));
+            result.add(new VpfxPassDefinition(
+                    id,
+                    debugLabel,
+                    vertexShader,
+                    fragmentShader,
+                    inputs,
+                    output,
+                    uniformBindings
+            ));
         }
 
         return result;
+    }
+
+
+    private Map<String, VpfxUniformBinding> parseUniformBindings(JsonObject passObject, String basePath)
+            throws VpfxGraphParseException {
+        Map<String, VpfxUniformBinding> result = new LinkedHashMap<>();
+
+        // Preferred VPFX-only field. This is kept separate from Minecraft/PostChain's
+        // existing "uniforms" object so static vanilla uniform declarations remain valid.
+        if (passObject.has("uniform_bindings")) {
+            parseUniformBindingObject(
+                    getRequiredObject(passObject, "uniform_bindings", basePath + ".uniform_bindings"),
+                    basePath + ".uniform_bindings",
+                    result
+            );
+        }
+
+        // Compatibility path for early design drafts that used:
+        //   "uniforms": { "Exposure": "$param:exposure" }
+        // Non-string uniform entries are ignored because they are probably normal
+        // Minecraft/PostChain uniform declarations with type/value payloads.
+        if (passObject.has("uniforms") && passObject.get("uniforms").isJsonObject()) {
+            JsonObject uniforms = passObject.getAsJsonObject("uniforms");
+            for (Map.Entry<String, JsonElement> entry : uniforms.entrySet()) {
+                if (!entry.getValue().isJsonPrimitive() || !entry.getValue().getAsJsonPrimitive().isString()) {
+                    continue;
+                }
+                String expression = entry.getValue().getAsString();
+                if (!expression.startsWith("$")) {
+                    continue;
+                }
+                parseOneUniformBinding(entry.getKey(), expression, basePath + ".uniforms." + entry.getKey(), result);
+            }
+        }
+
+        return result;
+    }
+
+    private void parseUniformBindingObject(
+            JsonObject object,
+            String basePath,
+            Map<String, VpfxUniformBinding> result
+    ) throws VpfxGraphParseException {
+        for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
+            String path = basePath + "." + entry.getKey();
+            if (!entry.getValue().isJsonPrimitive() || !entry.getValue().getAsJsonPrimitive().isString()) {
+                throw new VpfxGraphParseException(
+                        "U001",
+                        path,
+                        "Uniform binding value must be a string expression like $param:name, $builtin:time, or $target:id"
+                );
+            }
+            parseOneUniformBinding(entry.getKey(), entry.getValue().getAsString(), path, result);
+        }
+    }
+
+    private void parseOneUniformBinding(
+            String uniformName,
+            String expression,
+            String path,
+            Map<String, VpfxUniformBinding> result
+    ) throws VpfxGraphParseException {
+        try {
+            VpfxUniformBinding binding = VpfxUniformBinding.parse(uniformName, expression);
+            if (result.putIfAbsent(binding.uniformName(), binding) != null) {
+                throw new VpfxGraphParseException(
+                        "U002",
+                        path,
+                        "Duplicate uniform binding name in pass: " + binding.uniformName()
+                );
+            }
+        } catch (IllegalArgumentException e) {
+            throw new VpfxGraphParseException("U001", path, e.getMessage());
+        }
     }
 
     private List<VpfxPassInput> parseInputs(JsonArray inputsArray, String basePath)

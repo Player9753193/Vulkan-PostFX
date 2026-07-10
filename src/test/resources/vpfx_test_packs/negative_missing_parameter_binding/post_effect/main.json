@@ -1,0 +1,21 @@
+{
+  "targets": {},
+  "passes": [
+    {
+      "id": "final_composite",
+      "debug_label": "Missing parameter binding composite",
+      "vertex_shader": "negative_missing_parameter_binding:composite/final",
+      "fragment_shader": "negative_missing_parameter_binding:composite/final",
+      "inputs": [
+        {
+          "sampler_name": "In",
+          "target": "minecraft:main"
+        }
+      ],
+      "uniform_bindings": {
+        "Intensity": "$param:missing_intensity"
+      },
+      "output": "minecraft:main"
+    }
+  ]
+}

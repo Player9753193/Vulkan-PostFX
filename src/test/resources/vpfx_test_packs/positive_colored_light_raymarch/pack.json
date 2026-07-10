@@ -12,5 +12,37 @@
     "shadow_depth": false,
     "custom_targets": false,
     "compute": false
+  },
+  "parameters": {
+    "strength": {
+      "type": "float",
+      "default": 0.85,
+      "min": 0.0,
+      "max": 2.0,
+      "label": "Strength",
+      "description": "Overall colored-light contribution."
+    },
+    "exposure": {
+      "type": "float",
+      "default": 1.2,
+      "min": 0.2,
+      "max": 3.0,
+      "label": "Exposure",
+      "description": "Tone-mapping exposure applied after colored-light accumulation."
+    },
+    "dark_boost": {
+      "type": "float",
+      "default": 0.95,
+      "min": 0.0,
+      "max": 2.0,
+      "label": "Dark Boost",
+      "description": "Additional strength in dark areas."
+    },
+    "enabled": {
+      "type": "bool",
+      "default": true,
+      "label": "Enabled",
+      "description": "Enables or disables the colored-light composite."
+    }
   }
 }
